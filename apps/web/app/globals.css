@@ -1,0 +1,28 @@
+* { box-sizing: border-box; }
+body { font-family: system-ui, sans-serif; margin: 0; color: #1d1d1f; background: #f6f6f7; }
+main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+header { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px; background: #fff; border-bottom: 1px solid #ddd; }
+.demo-banner { background: #fff4d6; padding: 6px 16px; font-size: 14px; border-bottom: 1px solid #ecd9a0; }
+button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #888; background: #fff; cursor: pointer; }
+button.primary { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+button:disabled { opacity: 0.5; cursor: default; }
+input, textarea, select { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid #aaa; }
+.layout { display: grid; grid-template-columns: 1fr 340px; gap: 16px; align-items: start; }
+.panel { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 12px; }
+.messages { display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto; }
+.message { padding: 8px 12px; border-radius: 8px; white-space: pre-wrap; max-width: 85%; }
+.message.USER { background: #dbeafe; align-self: flex-end; }
+.message.ASSISTANT { background: #f1f1f3; align-self: flex-start; }
+.progress { font-size: 14px; color: #555; margin: 8px 0; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-top: 12px; }
+.card h3 { margin: 0 0 6px; font-size: 16px; }
+.price { font-size: 18px; font-weight: 600; margin: 4px 0; }
+.muted { color: #666; font-size: 13px; }
+.badge { display: inline-block; font-size: 12px; background: #fde68a; padding: 2px 6px; border-radius: 4px; }
+table { width: 100%; border-collapse: collapse; background: #fff; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #eee; font-size: 14px; vertical-align: top; }
+label { display: block; font-size: 13px; margin-top: 8px; }
+label input { width: 100%; margin-top: 2px; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 14px; margin: 0; }
+dt { color: #666; }
+.FAILED { color: #b91c1c; }

@@ -1,0 +1,18 @@
+{
+  "name": "@estateswarm/orchestration",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./dist/index.js",
+  "scripts": { "build": "tsc", "typecheck": "tsc --noEmit" },
+  "dependencies": {
+    "@estateswarm/agents": "workspace:*",
+    "@estateswarm/config": "workspace:*",
+    "@estateswarm/contracts": "workspace:*",
+    "@estateswarm/db": "workspace:*",
+    "@estateswarm/tools": "workspace:*",
+    "@langchain/core": "^1.5.4",
+    "@langchain/langgraph": "^1.8.0",
+    "zod": "^4.6.7"
+  }
+}

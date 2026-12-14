@@ -1,0 +1,36 @@
+name: CI
+on: [push, pull_request]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env: { POSTGRES_USER: estate, POSTGRES_PASSWORD: estate_ci_only, POSTGRES_DB: estateswarm }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U estate" --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://estate:estate_ci_only@localhost:5432/estateswarm
+      REDIS_URL: redis://localhost:6379
+      AUTH_SECRET: ci_only_not_secret_0123456789abcdefghij
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm db:migrate
+      - run: pnpm db:seed
+      - run: pnpm test:integration
+      # Playwright starts the API (waiting for /health), the worker and the web app itself.
+      - run: pnpm --filter @estateswarm/web exec playwright install --with-deps chromium
+      - run: pnpm test:e2e

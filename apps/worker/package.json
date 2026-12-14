@@ -1,0 +1,21 @@
+{
+  "name": "@estateswarm/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "start": "node --env-file-if-exists=../../.env dist/main.js"
+  },
+  "dependencies": {
+    "@estateswarm/agents": "workspace:*",
+    "@estateswarm/config": "workspace:*",
+    "@estateswarm/contracts": "workspace:*",
+    "@estateswarm/db": "workspace:*",
+    "@estateswarm/orchestration": "workspace:*",
+    "@estateswarm/tools": "workspace:*",
+    "bullmq": "^6.7.14",
+    "ioredis": "~6.1.1"
+  }
+}

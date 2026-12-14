@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+.next/
+.turbo/
+coverage/
+PROGRESS.md
+test-results/
+playwright-report/

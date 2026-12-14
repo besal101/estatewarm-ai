@@ -1,0 +1,5 @@
+packages:
+  - apps/*
+  - packages/*
+allowBuilds:
+  msgpackr-extract: false # optional native speed-up for BullMQ; pure JS fallback is fine

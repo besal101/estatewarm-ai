@@ -1,0 +1,21 @@
+{
+  "name": "@estateswarm/db",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "migrate": "node --env-file-if-exists=../../.env dist/cli.js migrate",
+    "seed": "node --env-file-if-exists=../../.env dist/cli.js seed"
+  },
+  "dependencies": {
+    "@estateswarm/config": "workspace:*",
+    "@estateswarm/contracts": "workspace:*",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.15.0"
+  }
+}

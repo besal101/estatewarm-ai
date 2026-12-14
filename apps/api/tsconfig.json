@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.base.json",
+  // NestJS uses legacy decorators (@Controller, @Inject, ...).
+  "compilerOptions": { "rootDir": "src", "outDir": "dist", "experimentalDecorators": true },
+  "include": ["src"]
+}
