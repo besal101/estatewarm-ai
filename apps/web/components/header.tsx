@@ -26,7 +26,7 @@ export function Header() {
         )}
       </header>
       <div className="demo-banner" role="note">
-        Demo mode: all listings are fictional and every external provider (AI, maps, market data) is mocked. No real messages are sent.
+        Demo mode: all listings are fictional and market data is mocked. No real messages are sent.
       </div>
     </>
   );

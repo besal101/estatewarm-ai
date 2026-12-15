@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { aed, api, session, type OpportunitySummary } from "../../lib/api";
+import { aed, api, session, type Approval, type OpportunitySummary } from "../../lib/api";
 
 // Broker dashboard: every opportunity in the brokerage, newest activity first.
 export default function BrokerPage() {
   const [items, setItems] = useState<OpportunitySummary[] | null>(null);
+  const [approvals, setApprovals] = useState<Approval[]>([]);
 
   useEffect(() => {
     if (!session.get() || session.get()?.role === "CUSTOMER") {
@@ -14,12 +15,25 @@ export default function BrokerPage() {
       return;
     }
     void api<OpportunitySummary[]>("/v1/opportunities").then(setItems);
+    void api<Approval[]>("/v1/approvals").then(setApprovals);
   }, []);
 
   if (!items) return <p>Loading…</p>;
   return (
     <>
       <h1>Pipeline</h1>
+      {approvals.length > 0 && (
+        <section className="panel" style={{ marginBottom: 12 }} data-testid="approval-queue">
+          <strong>{approvals.length} approval{approvals.length > 1 ? "s" : ""} waiting</strong>
+          <ul>
+            {approvals.map((a) => (
+              <li key={a.id}>
+                <Link href={`/broker/${a.opportunityId}`}>{a.kind === "OFFER" ? "Offer approval" : "Viewing request"}</Link> <span className="muted">· expires {new Date(a.expiresAt).toLocaleString()}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <table>
         <thead>
           <tr>

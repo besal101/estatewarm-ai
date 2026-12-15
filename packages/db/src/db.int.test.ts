@@ -25,7 +25,7 @@ describe("database", () => {
       "SELECT tenant_id, count(*)::int AS n FROM listings WHERE source_ref = 'seed:fictional' GROUP BY tenant_id ORDER BY tenant_id",
     );
     expect(rows).toEqual([
-      { tenant_id: TENANT_A, n: 8 },
+      { tenant_id: TENANT_A, n: 18 },
       { tenant_id: TENANT_B, n: 1 },
     ]);
   });

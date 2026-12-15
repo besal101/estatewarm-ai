@@ -1,6 +1,6 @@
 import { createInventorySource, type InventorySource } from "@estateswarm/agents";
 import { claimRun, createPool, migrate, seed, withTenant } from "@estateswarm/db";
-import { mockLlmProvider, mockMapsProvider, mockMarketProvider, type MarketProvider } from "@estateswarm/tools";
+import { mockLlmProvider, mockMapsProvider, mockMarketProvider, mockWebResearchProvider, type MarketProvider } from "@estateswarm/tools";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { executeRun, startConversation, startTurn, type RunDeps } from "./index.js";
 
@@ -18,6 +18,7 @@ const deps: RunDeps = {
   llm: mockLlmProvider,
   maps: mockMapsProvider,
   market: mockMarketProvider,
+  web: mockWebResearchProvider,
   inventory: createInventorySource(pool),
   config: { TASK_TIMEOUT_MS: 2000, RUN_DEADLINE_MS: 10_000 },
 };
@@ -141,6 +142,7 @@ describe("failures (scenarios 3 and 4)", () => {
     const broken: InventorySource = {
       searchNearby: async () => { throw new Error("db down"); },
       searchCommunity: async () => { throw new Error("db down"); },
+      findCommunity: async () => null,
     };
     const failed = await say(await newConversation(), DUBAI_HILLS);
     await executeRun({ ...deps, inventory: broken }, { tenantId: TENANT_A, runId: failed.runId });

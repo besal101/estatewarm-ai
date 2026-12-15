@@ -1,6 +1,15 @@
 export { haversineMeters, type Point } from "./geo.js";
-export { mockMapsProvider, type MapsProvider, type ResolvedLocation } from "./maps.js";
-export { mockMarketProvider, type Comparable, type ComparableFilters, type MarketProvider } from "./market.js";
+export {
+  mockMapsProvider,
+  type MapsProvider,
+  type ResolvedLocation,
+} from "./maps.js";
+export {
+  mockMarketProvider,
+  type Comparable,
+  type ComparableFilters,
+  type MarketProvider,
+} from "./market.js";
 export {
   mockExtract,
   mockLlmProvider,
@@ -10,3 +19,6 @@ export {
   type ResponseFacts,
   type ShortlistFact,
 } from "./llm.js";
+export { cleanWebAnswer, mockWebResearchProvider, type WebAnswer, type WebResearchProvider, type WebSource } from "./webresearch.js";
+export { createProviders, type ProviderConfig } from "./live.js";
+export { mockTransferVerifier, type TransferVerification, type TransferVerifier } from "./transfer.js";

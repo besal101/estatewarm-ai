@@ -3,6 +3,7 @@ export { createPool, withTenant, withTransaction } from "./pool.js";
 export { migrate } from "./migrate.js";
 export { seed } from "./seed.js";
 export {
+  findCommunity,
   getListing,
   listRecommendedListings,
   searchListings,
@@ -12,3 +13,5 @@ export {
 export * from "./conversations.js";
 export * from "./opportunities.js";
 export * from "./runs.js";
+export * from "./sales.js";
+export * from "./closing.js";

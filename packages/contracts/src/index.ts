@@ -132,5 +132,5 @@ export interface RunJob {
 }
 
 // How a turn ended, from the buyer's point of view. NO_MATCHES and SEARCH_FAILED must never be confused.
-export const RUN_OUTCOMES = ["SHORTLIST", "NO_MATCHES", "SEARCH_FAILED", "NEED_DETAILS", "NOT_SUPPORTED"] as const;
+export const RUN_OUTCOMES = ["SHORTLIST", "NO_MATCHES", "SEARCH_FAILED", "NEED_DETAILS", "NOT_SUPPORTED", "ANSWERED"] as const;
 export type RunOutcome = (typeof RUN_OUTCOMES)[number];

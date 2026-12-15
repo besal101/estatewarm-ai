@@ -67,6 +67,16 @@ export async function searchListingsInCommunity(
   return rows.map(toListing);
 }
 
+// The tenant's own idea of where a community is. Better than a paid geocoder for names we already know.
+export async function findCommunity(db: PoolClient, tenantId: string, name: string) {
+  const { rows } = await db.query<{ id: string; name: string; lon: number; lat: number }>(
+    `SELECT id, name, ST_X(centroid::geometry) AS lon, ST_Y(centroid::geometry) AS lat
+     FROM communities WHERE tenant_id = $1 AND lower(name) = lower($2) LIMIT 1`,
+    [tenantId, name.trim()],
+  );
+  return rows[0] ?? null;
+}
+
 // Returns null both when the listing does not exist and when it belongs to another tenant,
 // so a caller cannot tell the difference by guessing IDs.
 export async function getListing(db: PoolClient, tenantId: string, id: string): Promise<Listing | null> {

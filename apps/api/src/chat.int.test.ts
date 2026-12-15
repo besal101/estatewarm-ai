@@ -3,7 +3,7 @@ import { createInventorySource } from "@estateswarm/agents";
 import { RUN_QUEUE, type RunJob } from "@estateswarm/contracts";
 import { createPool, migrate, seed } from "@estateswarm/db";
 import { executeRun } from "@estateswarm/orchestration";
-import { mockLlmProvider, mockMapsProvider, mockMarketProvider } from "@estateswarm/tools";
+import { mockLlmProvider, mockMapsProvider, mockMarketProvider, mockWebResearchProvider } from "@estateswarm/tools";
 import type { INestApplication } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { Worker } from "bullmq";
@@ -29,7 +29,7 @@ let base: string;
 beforeAll(async () => {
   await migrate(pool);
   await seed(pool);
-  const deps = { pool, llm: mockLlmProvider, maps: mockMapsProvider, market: mockMarketProvider, inventory: createInventorySource(pool), config: { TASK_TIMEOUT_MS: 2000, RUN_DEADLINE_MS: 10_000 } };
+  const deps = { pool, llm: mockLlmProvider, maps: mockMapsProvider, market: mockMarketProvider, web: mockWebResearchProvider, inventory: createInventorySource(pool), config: { TASK_TIMEOUT_MS: 2000, RUN_DEADLINE_MS: 10_000 } };
   worker = new Worker<RunJob>(RUN_QUEUE, (job) => executeRun(deps, job.data), { connection: redis });
   app = await NestFactory.create(AppModule, { logger: false });
   await app.listen(0);

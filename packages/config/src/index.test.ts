@@ -24,6 +24,11 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...valid, AUTH_SECRET: "short" })).toThrow(/AUTH_SECRET/);
   });
 
+  it("requires credentials before a real provider can be selected", () => {
+    expect(() => loadConfig({ ...valid, LLM_PROVIDER: "openai", OPENAI_API_KEY: "k" })).toThrow(/OPENAI_MODEL/);
+    expect(() => loadConfig({ ...valid, MAPS_PROVIDER: "google", GOOGLE_MAPS_API_KEY: "" })).toThrow(/GOOGLE_MAPS_API_KEY/);
+  });
+
   it("refuses to enable live communications", () => {
     expect(() => loadConfig({ ...valid, LIVE_COMMUNICATIONS_ENABLED: "true" })).toThrow();
   });

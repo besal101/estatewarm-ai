@@ -24,12 +24,14 @@ export function decideFacts(
   plan: ResearchTask[],
   results: TaskResult[],
   ranked: RankedListing[],
+  extra: { intro?: string[]; objection?: ResponseFacts["objection"]; answeredOnly?: boolean } = {},
 ): ResponseFacts {
   const failed = results.filter((t) => t.status === "FAILED");
   const listingSources = results.filter((t) => t.agent === "inventory" || t.agent === "geo");
 
   let outcome: ResponseFacts["outcome"];
-  if (plan.length === 0) outcome = requirements.intent === "SELL" ? "NOT_SUPPORTED" : "NEED_DETAILS";
+  if (extra.answeredOnly) outcome = "ANSWERED"; // a mortgage or market question: no search was needed
+  else if (plan.length === 0) outcome = requirements.intent === "SELL" ? "NOT_SUPPORTED" : "NEED_DETAILS";
   else if (listingSources.length === 0 || listingSources.every((t) => t.status === "FAILED")) outcome = "SEARCH_FAILED";
   else if (ranked.length === 0) outcome = "NO_MATCHES";
   else outcome = "SHORTLIST";
@@ -43,8 +45,11 @@ export function decideFacts(
       priceFils: l.priceFils,
       bedrooms: l.bedrooms,
       distanceMeters: l.distanceMeters,
+      areaSqft: l.areaSqft,
     })),
     unavailableSources: failed.map((t) => SOURCE_NAMES[t.agent as ResearchTask] ?? t.agent),
+    ...(extra.intro?.length ? { intro: extra.intro } : {}),
+    ...(extra.objection ? { objection: extra.objection } : {}),
     questions: QUESTIONS.filter(([field]) => requirements[field] === undefined)
       .map(([, question]) => question)
       .slice(0, 2),
@@ -53,7 +58,7 @@ export function decideFacts(
 
 // Sales consultant agent: the LLM writes the words, then we check them.
 // Any listing it cites must be in the shortlist; otherwise we use the safe template instead.
-// shortcut: only cited IDs are checked, not free text; add claim checking with the real LLM (M4).
+// Free text is safe because providers write facts from code (see openAiLlmProvider.respond).
 export async function consultantAgent(llm: LlmProvider, facts: ResponseFacts): Promise<ConsultantReply & { grounded: boolean }> {
   const reply = await llm.respond(facts);
   const allowed = new Set(facts.shortlist.map((l) => l.id));

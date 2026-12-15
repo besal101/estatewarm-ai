@@ -1,10 +1,13 @@
-import type { ResearchDeps } from "@estateswarm/agents";
+import { classifyTopic, parseFinanceHints, type ResearchDeps } from "@estateswarm/agents";
 import type { AgentContext, RunJob } from "@estateswarm/contracts";
 import {
   appendRunEvent,
   claimRun,
   finishRun,
+  getMessageText,
+  getPreviousCompletedRun,
   getRequirements,
+  listRecommendedListings,
   insertAgentTask,
   insertAssistantMessage,
   insertRecommendations,
@@ -13,12 +16,13 @@ import {
   type Pool,
   type PoolClient,
 } from "@estateswarm/db";
-import type { LlmProvider } from "@estateswarm/tools";
+import type { LlmProvider, WebResearchProvider } from "@estateswarm/tools";
 import { buildRunGraph } from "./graph.js";
 
 export interface RunDeps extends ResearchDeps {
   pool: Pool;
   llm: LlmProvider;
+  web: WebResearchProvider;
   config: { TASK_TIMEOUT_MS: number; RUN_DEADLINE_MS: number };
 }
 
@@ -36,12 +40,27 @@ export async function executeRun(deps: RunDeps, { tenantId, runId }: RunJob): Pr
   if (!run) return "SKIPPED"; // already finished, out of attempts, or not this tenant's
 
   try {
-    const { latest, requirements } = await tx(async (db) => ({
-      latest: (await lockOpportunity(db, tenantId, run.opportunityId)).requirementsVersion,
-      requirements: await getRequirements(db, tenantId, run.opportunityId, run.requirementsVersion),
-    }));
-    // The buyer already changed their requirements again: a newer run will answer.
-    if (latest !== run.requirementsVersion) {
+    const { latest, paused, requirements, text, previousRun, previous } = await tx(async (db) => {
+      const locked = await lockOpportunity(db, tenantId, run.opportunityId);
+      const previousRun = await getPreviousCompletedRun(db, tenantId, run.opportunityId, runId);
+      const shown = previousRun ? await listRecommendedListings(db, tenantId, previousRun.id) : [];
+      return {
+        latest: locked.requirementsVersion,
+        paused: locked.aiPaused,
+        requirements: await getRequirements(db, tenantId, run.opportunityId, run.requirementsVersion),
+        text: await getMessageText(db, tenantId, run.triggerMessageId),
+        previousRun,
+        // Only listings that are still available are worth talking about.
+        previous: shown.filter((r) => r.listing.status === "AVAILABLE").slice(0, 3).map((r) => ({ title: r.listing.title, priceFils: r.listing.priceFils })),
+      };
+    });
+    const topic = classifyTopic(text);
+    // Search again unless the buyer only asked a mortgage/market question and nothing about their needs changed.
+    // An opinion question is answered from the web alone, never with a listing search.
+    const research = topic !== "MARKET_OPINION" && (topic === "SEARCH" || topic.startsWith("OBJECTION") || !previousRun || run.requirementsVersion > previousRun.requirementsVersion);
+    // The buyer already changed their requirements again (a newer run will answer),
+    // or a broker took over the conversation (the AI stays silent).
+    if (latest !== run.requirementsVersion || paused) {
       await tx((db) => supersede(db, tenantId, runId));
       return "SUPERSEDED";
     }
@@ -68,13 +87,13 @@ export async function executeRun(deps: RunDeps, { tenantId, runId }: RunJob): Pr
         }),
       taskStarted: (agent) => tx((db) => appendRunEvent(db, tenantId, runId, "task.started", { agent })),
     });
-    const final = await graph.invoke({ ctx, requirements }, { recursionLimit: 10 });
+    const final = await graph.invoke({ ctx, requirements, question: text, topic, hints: parseFinanceHints(text), research, previous }, { recursionLimit: 10 });
 
     // Publish, but only if the requirements did not change while we were working.
     // The row lock makes "check version" and "write results" one atomic step.
     return await tx(async (db) => {
-      const { requirementsVersion } = await lockOpportunity(db, tenantId, run.opportunityId);
-      if (requirementsVersion !== run.requirementsVersion) {
+      const { requirementsVersion, aiPaused } = await lockOpportunity(db, tenantId, run.opportunityId);
+      if (requirementsVersion !== run.requirementsVersion || aiPaused) {
         await supersede(db, tenantId, runId);
         return "SUPERSEDED";
       }

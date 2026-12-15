@@ -1,9 +1,9 @@
 import { createInventorySource } from "@estateswarm/agents";
 import { loadConfig } from "@estateswarm/config";
 import { RUN_QUEUE, type RunJob } from "@estateswarm/contracts";
-import { createPool, listUnfinishedRuns } from "@estateswarm/db";
+import { createPool, listDueFollowUps, listDueTimers, listUnfinishedRuns, processFollowUp, processTimer, withTenant } from "@estateswarm/db";
 import { executeRun, type RunDeps } from "@estateswarm/orchestration";
-import { mockLlmProvider, mockMapsProvider, mockMarketProvider } from "@estateswarm/tools";
+import { createProviders } from "@estateswarm/tools";
 import { Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
 
@@ -13,12 +13,9 @@ const config = loadConfig();
 const connection = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null }); // BullMQ requires null
 const pool = createPool(config.DATABASE_URL);
 
-// Config only allows "mock" providers for now; M4 chooses real ones here.
 const deps: RunDeps = {
   pool,
-  llm: mockLlmProvider,
-  maps: mockMapsProvider,
-  market: mockMarketProvider,
+  ...createProviders(config),
   inventory: createInventorySource(pool),
   config,
 };
@@ -46,8 +43,23 @@ async function sweep() {
     if ((await job.getState()) === "waiting") console.log(`Sweep: queued unfinished run ${run.runId}`);
   }
 }
-await sweep();
-const sweepTimer = setInterval(() => sweep().catch((e: Error) => console.warn(`Sweep failed: ${e.message}`)), 60_000);
+// Follow-ups: each due task is re-checked (consent, opt-out, deal status) at send time inside processFollowUp.
+async function sendDueFollowUps() {
+  for (const { tenantId, taskId } of await listDueFollowUps(pool)) {
+    const result = await withTenant(pool, tenantId, (db) => processFollowUp(db, tenantId, taskId));
+    if (result !== "SKIPPED") console.log(`Follow-up ${taskId}: ${result}`);
+  }
+}
+// Durable deal timers (offer expiry). They live in Postgres, so a restart loses none: whatever is due gets handled here.
+async function fireDueTimers() {
+  for (const { tenantId, timerId } of await listDueTimers(pool)) {
+    const result = await withTenant(pool, tenantId, (db) => processTimer(db, tenantId, timerId));
+    if (result !== "SKIPPED") console.log(`Timer ${timerId}: ${result}`);
+  }
+}
+const sweepAll = () => Promise.all([sweep(), sendDueFollowUps(), fireDueTimers()]);
+await sweepAll();
+const sweepTimer = setInterval(() => sweepAll().catch((e: Error) => console.warn(`Sweep failed: ${e.message}`)), 60_000);
 
 // Finish the current jobs before exiting on Ctrl+C or a container stop.
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

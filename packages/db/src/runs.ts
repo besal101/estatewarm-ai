@@ -9,6 +9,7 @@ export interface RunRow {
   opportunityId: string;
   conversationId: string;
   requirementsVersion: number;
+  triggerMessageId: string;
   status: RunStatus;
   attempts: number;
 }
@@ -32,7 +33,7 @@ export async function claimRun(db: PoolClient, tenantId: string, runId: string):
   const { rows } = await db.query(
     `UPDATE workflow_runs SET status = 'RUNNING', attempts = attempts + 1, started_at = now()
      WHERE tenant_id = $1 AND id = $2 AND status IN ('QUEUED', 'RUNNING') AND attempts < $3
-     RETURNING id, opportunity_id, conversation_id, requirements_version, status, attempts`,
+     RETURNING id, opportunity_id, conversation_id, trigger_message_id, requirements_version, status, attempts`,
     [tenantId, runId, MAX_RUN_ATTEMPTS],
   );
   const r = rows[0];
@@ -42,6 +43,7 @@ export async function claimRun(db: PoolClient, tenantId: string, runId: string):
     opportunityId: r.opportunity_id,
     conversationId: r.conversation_id,
     requirementsVersion: r.requirements_version,
+    triggerMessageId: r.trigger_message_id,
     status: r.status,
     attempts: r.attempts,
   };
@@ -198,4 +200,21 @@ export async function listAgentTasks(db: PoolClient, tenantId: string, runIds: s
     summary: r.summary as Record<string, unknown>,
     createdAt: (r.created_at as Date).toISOString(),
   }));
+}
+
+export async function getMessageText(db: PoolClient, tenantId: string, messageId: string): Promise<string> {
+  const { rows } = await db.query<{ content: string }>("SELECT content FROM messages WHERE tenant_id = $1 AND id = $2", [tenantId, messageId]);
+  return rows[0]?.content ?? "";
+}
+
+// The newest earlier COMPLETED run of the deal: what the buyer was last shown, and under which requirements.
+export async function getPreviousCompletedRun(db: PoolClient, tenantId: string, opportunityId: string, runId: string) {
+  const { rows } = await db.query<{ id: string; requirements_version: number }>(
+    `SELECT p.id, p.requirements_version FROM workflow_runs p
+     WHERE p.tenant_id = $1 AND p.opportunity_id = $2 AND p.status = 'COMPLETED' AND p.outcome IS DISTINCT FROM 'ANSWERED' AND p.id <> $3
+       AND p.created_at < (SELECT created_at FROM workflow_runs WHERE tenant_id = $1 AND id = $3)
+     ORDER BY p.created_at DESC LIMIT 1`,
+    [tenantId, opportunityId, runId],
+  );
+  return rows[0] ? { id: rows[0].id, requirementsVersion: rows[0].requirements_version } : null;
 }

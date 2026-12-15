@@ -12,6 +12,8 @@ export default defineConfig({
       // Unit tests: fast, no database or network.
       { test: { name: "unit", include: ["**/src/**/*.test.ts"], exclude: [...exclude, "**/*.int.test.ts"] } },
       // Integration tests: need PostGIS (and later Redis) running.
+      // Real, billed provider calls. Only runs when asked for by name.
+      { test: { name: "smoke", include: ["**/src/**/*.smoke.ts"], exclude } },
       { test: { name: "integration", include: ["**/src/**/*.int.test.ts"], exclude, fileParallelism: false } },
     ],
   },

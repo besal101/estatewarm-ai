@@ -30,7 +30,7 @@ export const session = {
 
 export interface Message {
   id: string;
-  role: "USER" | "ASSISTANT";
+  role: "USER" | "ASSISTANT" | "BROKER";
   content: string;
   runId: string | null;
   createdAt: string;
@@ -44,6 +44,7 @@ export interface ConversationSummary {
 
 export interface ConversationState {
   id: string;
+  brokerActive: boolean;
   requirements: RequirementsDraft;
   latestRun: { id: string; status: string } | null;
   latestCompletedRunId: string | null;
@@ -97,9 +98,51 @@ export interface OpportunitySummary {
   updatedAt: string;
 }
 
+export interface Viewing {
+  id: string;
+  listingId: string;
+  status: "REQUESTED" | "PROPOSED" | "CONFIRMED" | "REJECTED" | "CANCELLED" | "COMPLETED";
+  slots: string[];
+  confirmedSlot: string | null;
+  cancelReason: string | null;
+}
+
+export interface Approval {
+  id: string;
+  opportunityId: string;
+  kind: string;
+  payload: Record<string, unknown>;
+  expiresAt: string;
+}
+
+export interface MortgageResult {
+  monthlyPaymentFils: number;
+  loanFils: number;
+  totalInterestFils: number;
+  upfrontFils: number;
+  assumptions: string[];
+  disclaimer: string;
+}
+
+export interface Offer {
+  id: string;
+  listingId: string;
+  amountFils: number;
+  expiresAt: string;
+  status: "DRAFT" | "PENDING_APPROVAL" | "APPROVED" | "SUBMITTED" | "ACCEPTED" | "REJECTED" | "EXPIRED" | "WITHDRAWN";
+  createdBy: string;
+}
+
+export interface DocumentItem {
+  code: string;
+  status: "PENDING" | "RECEIVED" | "VERIFIED";
+}
+
 export interface OpportunityDetail {
   id: string;
   stage: string;
+  aiPaused: boolean;
+  conversationId: string | null;
   customerName: string;
   requirementsHistory: { version: number; requirements: RequirementsDraft; createdAt: string }[];
   runs: (RunSummary & { tasks: AgentTask[] })[];

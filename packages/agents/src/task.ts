@@ -25,7 +25,7 @@ export async function runTask<T>(
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new AgentError("TIMEOUT")), timeoutMs);
     });
-    // shortcut: the losing `work` keeps running in the background; pass an AbortSignal to real providers (M4).
+    // The losing `work` keeps running; real providers bound themselves with their own request timeout.
     const output = await Promise.race([work(), timeout]);
     return { ...base, status: "SUCCESS", data: output.data, evidence: output.evidence, durationMs: Date.now() - started };
   } catch (error) {

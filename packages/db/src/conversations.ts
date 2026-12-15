@@ -33,12 +33,12 @@ export async function getConversation(db: PoolClient, tenantId: string, conversa
 // Locks the opportunity row until the transaction ends. Two turns for the same deal
 // therefore run one after the other, never interleaved.
 export async function lockOpportunity(db: PoolClient, tenantId: string, opportunityId: string) {
-  const { rows } = await db.query<{ requirements_version: number }>(
-    "SELECT requirements_version FROM opportunities WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+  const { rows } = await db.query<{ requirements_version: number; ai_paused: boolean }>(
+    "SELECT requirements_version, ai_paused FROM opportunities WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
     [tenantId, opportunityId],
   );
   if (!rows[0]) throw new Error("Opportunity not found");
-  return { requirementsVersion: rows[0].requirements_version };
+  return { requirementsVersion: rows[0].requirements_version, aiPaused: rows[0].ai_paused };
 }
 
 const EMPTY_REQUIREMENTS: RequirementsDraft = { currency: "AED", mandatoryPreferences: [], version: 0 };
@@ -108,7 +108,7 @@ export async function insertAssistantMessage(db: PoolClient, tenantId: string, c
 }
 
 export async function listMessages(db: PoolClient, tenantId: string, conversationId: string) {
-  const { rows } = await db.query<{ id: string; role: "USER" | "ASSISTANT"; content: string; run_id: string | null; created_at: Date }>(
+  const { rows } = await db.query<{ id: string; role: "USER" | "ASSISTANT" | "BROKER"; content: string; run_id: string | null; created_at: Date }>(
     `SELECT id, role, content, run_id, created_at FROM messages
      WHERE tenant_id = $1 AND conversation_id = $2 ORDER BY created_at, id`,
     [tenantId, conversationId],
@@ -158,8 +158,8 @@ export async function listConversations(db: PoolClient, tenantId: string, custom
 export async function getConversationState(db: PoolClient, tenantId: string, conversationId: string) {
   const conversation = await getConversation(db, tenantId, conversationId);
   if (!conversation) return null;
-  const { rows } = await db.query<{ requirements_version: number }>(
-    "SELECT requirements_version FROM opportunities WHERE tenant_id = $1 AND id = $2",
+  const { rows } = await db.query<{ requirements_version: number; ai_paused: boolean }>(
+    "SELECT requirements_version, ai_paused FROM opportunities WHERE tenant_id = $1 AND id = $2",
     [tenantId, conversation.opportunityId],
   );
   const requirements = await getRequirements(db, tenantId, conversation.opportunityId, rows[0]!.requirements_version);
@@ -167,7 +167,7 @@ export async function getConversationState(db: PoolClient, tenantId: string, con
     (
       await db.query<{ id: string; status: string }>(
         `SELECT id, status FROM workflow_runs
-         WHERE tenant_id = $1 AND conversation_id = $2 AND ($3 = false OR status = 'COMPLETED')
+         WHERE tenant_id = $1 AND conversation_id = $2 AND ($3 = false OR (status = 'COMPLETED' AND outcome IS DISTINCT FROM 'ANSWERED'))
          ORDER BY created_at DESC LIMIT 1`,
         [tenantId, conversationId, onlyCompleted],
       )
@@ -177,6 +177,7 @@ export async function getConversationState(db: PoolClient, tenantId: string, con
     id: conversation.id,
     opportunityId: conversation.opportunityId,
     requirements,
+    brokerActive: rows[0]!.ai_paused, // a broker took over: automatic replies are paused
     latestRun: latest,
     latestCompletedRunId: completed?.id ?? null,
   };

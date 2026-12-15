@@ -33,3 +33,43 @@
 - **Event sequence numbers assigned under a run-row lock (FOR NO KEY UPDATE)**, so they are gap-free and visible in order; FOR UPDATE deadlocked against foreign-key locks.
 - **Preference edits are turns.** The form sends a structured patch through the same `startTurn` as chat, so versions, stale checks and idempotency apply to both.
 - **Token in sessionStorage, API called cross-origin with CORS limited to WEB_ORIGIN.** Fine for the dev login; revisit together with OIDC.
+
+## 2026-12-15 — M4 real providers
+- **OpenAI Chat Completions and Google Geocoding over plain `fetch`**, selected by `LLM_PROVIDER` / `MAPS_PROVIDER`. Alternatives: vendor SDKs, Anthropic. Rationale: two endpoints do not justify a dependency; `.env.example` already named OpenAI. The model name comes from config.
+- **The model writes only an opening sentence; code writes all facts.** Alternative: model writes the whole reply and a checker verifies claims. Rationale: free-text claims cannot be checked reliably. Consequence: replies read like the template.
+- **Daily call caps are in memory per process.** Move to Redis before running more than one instance.
+- **No `routeMatrix` yet**, so no drive times are shown. No real market adapter without an authorized agreement.
+
+## 2026-12-15 — M5 sales (API slice)
+- **Rules in `packages/db/src/sales.ts`, not in the LLM or controllers.** Every mutation locks the opportunity row first, so concurrent or replayed requests serialize. Duplicates are prevented by constraints (one live viewing per deal and listing, idempotency keys, locked follow-up rows), not by hoping a retry never happens.
+- **Viewing = customer request -> broker approval (offers slots) -> customer confirmation.** The approval binds to a SHA-256 of the requested action (deal, listing, viewing). It is re-checked at decision time and expires after 48 hours.
+- **Cancellations are returned, not thrown**, because a thrown error rolls back the transaction that records the cancellation.
+- **No event bus yet.** `processed_events` and a domain-event outbox are not built; idempotency comes from the constraints above. Revisit with offers in M6.
+- **Follow-ups go to chat only** and are re-checked at send time (consent, opt-out, deal status, takeover, one per 24 hours). Consent revoked => queued tasks are cancelled at once and the send-time check is a second layer.
+- **Takeover = `opportunities.ai_paused`.** A paused run finishes as SUPERSEDED and writes no reply. The customer sees no automatic notice yet.
+- **Mortgage maths is code** (`packages/agents/src/finance.ts`). No default interest rate: the caller supplies it, and the 4% transfer fee is a labelled, overridable assumption.
+
+## 2026-12-15 — Questions in the chat
+- **Topic rules, not an LLM classifier** (`classifyTopic`): free, deterministic, testable. Cost: unusual phrasing is treated as a search. Revisit with real conversation logs.
+- **Mortgage steps are one fixed, generic text** with no UAE-specific figures, so nothing in it can be stale or wrong. Payment figures come from `mortgageEstimate`; the rate must come from the buyer.
+- **Market questions are declined** ("I can't predict the market"), per docs/security.md (no invented returns, no investment advice).
+- **Objections reorder, they never widen.** Price/distance/size objections sort the already-qualifying options; the hard filters and the budget are untouched.
+- **New run outcome `ANSWERED`** (migration 006). Such runs are skipped when choosing which shortlist the UI shows and which run counts as "previous".
+
+## 2026-12-15 — Location resolution
+- **The brokerage's own communities are checked before the maps provider** (`resolve` in `packages/agents/src/research.ts`). Google answers "Dubai Hills" with the Dubai city centre (a partial, approximate match), which put the search radius 11 km from the right listings.
+- **The Google adapter rejects `partial_match` results** and asks the buyer instead of guessing. The smoke test now checks the distance to the real area instead of a loose tolerance.
+
+## 2026-12-15 — M6 closing
+- **Stage rules are one table in `packages/db/src/closing.ts`** (`FORWARD`), enforced on every move. A rejected, changed or expired offer returns the deal to NEGOTIATING; CLOSED_* are final; ON_HOLD returns to the stage it left.
+- **Offer approval binds to a SHA-256 of {offer, deal, listing, customer, amount, expiry}.** It is checked when the approval is decided and again when the offer is submitted, from the offer's current values. Editing the offer through the app cancels the approval; editing the row behind the app's back is caught at submission.
+- **Four eyes:** the person who drafted an offer cannot approve it.
+- **"Submitted" is a record, not an action.** No seller, registry, bank or payment is contacted. A broker submits outside the system and records it here.
+- **Closing needs a TransferVerifier (trusted source) AND every document verified AND a staff call.** Only a mock verifier exists; a real registry or escrow integration needs an agreement first, so real deals cannot be closed through this yet.
+- **Durable timers = a Postgres table swept by the worker.** Offer expiry is also checked when an offer is used, so a late sweep cannot let an expired offer through. Redelivery is harmless: the timer row is locked and fires once.
+- **Temporal evaluation (roadmap M6): not adopted yet.** Alternatives: Temporal (durable workflows, built-in timers and retries) vs. Postgres timers. With one timer kind (offer expiry), one worker process and every transition already idempotent in SQL, Temporal would add a cluster to run for no behaviour we lack. Revisit when there are several timer kinds, multi-step waits with retries (document chasing, follow-up cadences), or more than one worker fleet. Migration path: timers are `deal_timers` rows with `kind` and `ref_id`; each kind becomes a Temporal timer/signal while the SQL rules stay the source of truth.
+- **Returned, not thrown, wherever new state must be saved** (expiry, invalidation, withdrawal), because a throw rolls the transaction back.
+- **Investment questions (2026-12-15):** "will I get a good return" is routed as a market question. The reply says no return can be promised and, if the buyer gives a rent with a period ("rent of AED 90,000 a year"), computes gross yield per listing in code. We never supply a rent: there is no verified rent source, and the reply says gross yield ignores service charges, vacancy, fees and interest.
+- **Web research agent for opinion questions (2026-12-15).** Requested instead of a crawler. We use OpenAI's built-in web search tool, so the model searches and we never fetch arbitrary URLs (docs/security.md forbids arbitrary network tools and scraping). The question is redacted and capped, the model gets no other tools, and web text is untrusted: it is stripped of links and markdown, shown only as labelled text with up to 5 https sources, and never changes requirements, listings, prices or decisions. No cited sources means no answer. Opinion questions no longer trigger a listing search. Off (mock) by default because it is billed.
+- The AI greeting line is skipped for answer-only replies (it added noise like "I'm excited to find the perfect spot").
+

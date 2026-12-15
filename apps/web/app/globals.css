@@ -26,3 +26,6 @@ label input { width: 100%; margin-top: 2px; }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 14px; margin: 0; }
 dt { color: #666; }
 .FAILED { color: #b91c1c; }
+.message.BROKER { background: #dcfce7; align-self: flex-start; }
+.notice { background: #e0f2fe; border: 1px solid #7dd3fc; padding: 8px 12px; border-radius: 8px; margin: 8px 0; font-size: 14px; }
+.actions { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 14px; }

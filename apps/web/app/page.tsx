@@ -7,6 +7,7 @@ import { api, session, type Session } from "../lib/api";
 const USERS = [
   { email: "customer-a@example.test", label: "Demo Customer A (buyer, brokerage A)" },
   { email: "broker-a@example.test", label: "Demo Broker A (brokerage A)" },
+  { email: "manager-a@example.test", label: "Demo Manager A (brokerage A)" },
   { email: "broker-b@example.test", label: "Demo Broker B (brokerage B)" },
 ];
 

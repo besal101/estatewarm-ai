@@ -33,7 +33,7 @@ export async function listOpportunities(db: PoolClient, tenantId: string) {
 // One opportunity with everything a broker needs to review it: requirement history, runs and agent traces.
 export async function getOpportunityDetail(db: PoolClient, tenantId: string, opportunityId: string) {
   const base = await db.query(
-    `SELECT o.id, o.stage, o.requirements_version, cu.display_name, c.id AS conversation_id
+    `SELECT o.id, o.stage, o.ai_paused, o.requirements_version, cu.display_name, c.id AS conversation_id
      FROM opportunities o
      JOIN customers cu ON cu.id = o.customer_id AND cu.tenant_id = o.tenant_id
      LEFT JOIN conversations c ON c.opportunity_id = o.id AND c.tenant_id = o.tenant_id
@@ -58,6 +58,7 @@ export async function getOpportunityDetail(db: PoolClient, tenantId: string, opp
   return {
     id: o.id as string,
     stage: o.stage as string,
+    aiPaused: o.ai_paused as boolean,
     customerName: o.display_name as string,
     conversationId: o.conversation_id as string | null,
     requirementsHistory: history.rows.map((h) => ({

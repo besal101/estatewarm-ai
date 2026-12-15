@@ -8,6 +8,7 @@
   "dependencies": {
     "@estateswarm/contracts": "workspace:*",
     "@estateswarm/db": "workspace:*",
-    "@estateswarm/tools": "workspace:*"
+    "@estateswarm/tools": "workspace:*",
+    "zod": "^4.6.7"
   }
 }

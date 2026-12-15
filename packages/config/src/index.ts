@@ -17,11 +17,26 @@ const EnvSchema = z.object({
   // and never more than what is left of the run's RUN_DEADLINE_MS.
   TASK_TIMEOUT_MS: z.coerce.number().int().min(10).max(60_000).default(5000),
   RUN_DEADLINE_MS: z.coerce.number().int().min(100).max(120_000).default(30_000),
-  // Only mock providers exist so far. Real adapters arrive in milestone M4.
-  LLM_PROVIDER: z.literal("mock").default("mock"),
-  MAPS_PROVIDER: z.literal("mock").default("mock"),
+  // Mock unless explicitly switched on. The real providers are billed per call.
+  LLM_PROVIDER: z.enum(["mock", "openai"]).default("mock"),
+  MAPS_PROVIDER: z.enum(["mock", "google"]).default("mock"),
+  OPENAI_API_KEY: z.string().optional(),
+  OPENAI_MODEL: z.string().optional(),
+  GOOGLE_MAPS_API_KEY: z.string().optional(),
+  LLM_DAILY_CALL_LIMIT: z.coerce.number().int().positive().default(500),
+  MAPS_DAILY_CALL_LIMIT: z.coerce.number().int().positive().default(500),
+  // Web research for opinion questions. Billed per search when "openai" (uses the OpenAI key and model above).
+  WEB_RESEARCH_PROVIDER: z.enum(["mock", "openai"]).default("mock"),
+  WEB_RESEARCH_DAILY_LIMIT: z.coerce.number().int().positive().default(50),
   MARKET_PROVIDER: z.literal("mock").default("mock"),
   LIVE_COMMUNICATIONS_ENABLED: z.literal("false").default("false"),
+}).superRefine((env, ctx) => {
+  const need = (on: boolean, key: "OPENAI_API_KEY" | "OPENAI_MODEL" | "GOOGLE_MAPS_API_KEY") => {
+    if (on && !env[key]) ctx.addIssue({ code: "custom", path: [key], message: `${key} is required` });
+  };
+  need(env.LLM_PROVIDER === "openai" || env.WEB_RESEARCH_PROVIDER === "openai", "OPENAI_API_KEY");
+  need(env.LLM_PROVIDER === "openai" || env.WEB_RESEARCH_PROVIDER === "openai", "OPENAI_MODEL");
+  need(env.MAPS_PROVIDER === "google", "GOOGLE_MAPS_API_KEY");
 });
 
 export type Config = z.infer<typeof EnvSchema>;

@@ -12,6 +12,7 @@
     "lint": "eslint .",
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
+    "test:smoke": "vitest run --project smoke",
     "db:migrate": "pnpm --filter @estateswarm/db migrate",
     "db:seed": "pnpm --filter @estateswarm/db seed",
     "test:e2e": "pnpm --filter @estateswarm/web test:e2e"
@@ -24,5 +25,9 @@
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.75.0",
     "vitest": "^5.1.2"
-  }
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ]
 }

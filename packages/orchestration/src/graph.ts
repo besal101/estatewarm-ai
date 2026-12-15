@@ -1,7 +1,7 @@
-import { consultantAgent, decideFacts, geoAgent, inventoryAgent, marketAgent, planTasks, rankListings, runTask } from "@estateswarm/agents";
-import type { RankedListing, ResearchDeps, ResearchTask, TaskResult } from "@estateswarm/agents";
+import { consultantAgent, decideFacts, geoAgent, inventoryAgent, marketAgent, planTasks, rankListings, reorderForObjection, runTask, topicNotes } from "@estateswarm/agents";
+import type { FinanceHints, NoteListing, RankedListing, ResearchDeps, ResearchTask, TaskResult, Topic } from "@estateswarm/agents";
 import { RequirementsSchema, type AgentContext, type Listing, type RequirementsDraft, type RunOutcome } from "@estateswarm/contracts";
-import type { Comparable, ConsultantReply, LlmProvider, ResolvedLocation } from "@estateswarm/tools";
+import type { Comparable, ConsultantReply, LlmProvider, ResolvedLocation, WebAnswer, WebResearchProvider } from "@estateswarm/tools";
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 
 // One turn of the agent swarm as a LangGraph graph:
@@ -20,10 +20,16 @@ import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 const RunState = Annotation.Root({
   ctx: Annotation<AgentContext>,
   requirements: Annotation<RequirementsDraft>,
+  question: Annotation<string>, // the buyer's message, used only for web research
+  topic: Annotation<Topic>, // what the buyer's message is about (mortgage question, objection, ...)
+  hints: Annotation<FinanceHints>, // rate / term / down payment the buyer stated
+  research: Annotation<boolean>, // false: answer without searching (nothing changed in the requirements)
+  previous: Annotation<NoteListing[]>, // what the buyer was last shown, for answers that refer to it
   plan: Annotation<ResearchTask[]>,
   inventoryResult: Annotation<TaskResult<Listing[]>>,
   geoResult: Annotation<TaskResult<{ location: ResolvedLocation; listings: Listing[] }>>,
   marketResult: Annotation<TaskResult<Comparable[]>>,
+  webResult: Annotation<TaskResult<WebAnswer>>, // what the web says, for opinion questions only
   ranked: Annotation<RankedListing[]>,
   reply: Annotation<ConsultantReply & { outcome: RunOutcome }>,
 });
@@ -39,6 +45,7 @@ export interface TaskRecord {
 
 export interface GraphDeps extends ResearchDeps {
   llm: LlmProvider;
+  web: WebResearchProvider;
   taskTimeoutMs: number;
   record: (task: TaskRecord) => Promise<void>; // persists each agent's result as soon as it finishes
   taskStarted: (agent: string) => Promise<void>; // progress event for the UI
@@ -56,8 +63,8 @@ export function buildRunGraph(deps: GraphDeps) {
   return new StateGraph(RunState)
     .addNode("supervisor", async (s) => {
       const started = Date.now();
-      const plan = await planTasks(deps.llm, s.requirements);
-      await deps.record({ agent: "supervisor", status: "SUCCESS", durationMs: Date.now() - started, summary: { plan } });
+      const plan = s.research ? await planTasks(deps.llm, s.requirements) : [];
+      await deps.record({ agent: "supervisor", status: "SUCCESS", durationMs: Date.now() - started, summary: { plan, topic: s.topic } });
       return { plan };
     })
     .addNode("inventory", async (s) => {
@@ -74,9 +81,21 @@ export function buildRunGraph(deps: GraphDeps) {
     })
     .addNode("market", async (s) => {
       await deps.taskStarted("market");
-      const r = await runTask(s.ctx, "market", timeoutFor(s.ctx), () => marketAgent(deps, full(s)));
+      const r = await runTask(s.ctx, "market", timeoutFor(s.ctx), () => marketAgent(deps, s.ctx.tenantId, full(s)));
       await record(r, { comparables: r.data?.length ?? 0 });
       return { marketResult: r };
+    })
+    .addNode("web", async (s) => {
+      await deps.taskStarted("web");
+      // The question goes out redacted and capped; the only place name is the one the buyer already gave.
+      // A web search is slower than the other tasks, so it gets what is left of the run's deadline (at most 30 s).
+      const budget = Math.max(1, Math.min(30_000, Date.parse(s.ctx.deadline) - Date.now() - 500));
+      const r = await runTask(s.ctx, "web", budget, async () => {
+        const data = await deps.web.answer(s.question, s.requirements.location);
+        return { data, evidence: data.sources.map((x) => ({ source: "web", sourceId: x.url, observedAt: new Date().toISOString() })) };
+      });
+      await record(r, { sources: r.data?.sources.length ?? 0 });
+      return { webResult: r };
     })
     .addNode("rank", (s) => {
       const ok = <T>(r: TaskResult<T> | undefined) => (r?.status === "SUCCESS" ? r.data : undefined);
@@ -88,25 +107,33 @@ export function buildRunGraph(deps: GraphDeps) {
         comparables: ok(s.marketResult),
         now: new Date(),
       });
-      return { ranked };
+      return { ranked: reorderForObjection(ranked, s.topic) };
     })
     .addNode("consultant", async (s) => {
       await deps.taskStarted("consultant");
       const started = Date.now();
       const ran: (TaskResult | undefined)[] = [s.inventoryResult, s.geoResult, s.marketResult];
       const results = ran.filter((r) => r !== undefined);
-      const facts = decideFacts(s.requirements, s.plan, results, s.ranked ?? []);
+      const ranked = s.ranked ?? [];
+      const shown = ranked.slice(0, 3).map((r) => ({ title: r.listing.title, priceFils: r.listing.priceFils }));
+      const objection = ({ OBJECTION_PRICE: "PRICE", OBJECTION_DISTANCE: "DISTANCE", OBJECTION_SIZE: "SIZE" } as const)[s.topic as "OBJECTION_PRICE"];
+      const facts = decideFacts(s.requirements, s.plan, results, ranked, {
+        intro: topicNotes(s.topic, s.hints, shown.length > 0 ? shown : s.previous, s.webResult?.status === "SUCCESS" ? s.webResult.data : undefined),
+        ...(objection ? { objection } : {}),
+        answeredOnly: !s.research && s.topic !== "SEARCH",
+      });
       const reply = await consultantAgent(deps.llm, facts);
       await deps.record({
         agent: "consultant",
         status: "SUCCESS",
         durationMs: Date.now() - started,
-        summary: { outcome: facts.outcome, grounded: reply.grounded, cited: reply.citedListingIds },
+        summary: { outcome: facts.outcome, topic: s.topic, grounded: reply.grounded, cited: reply.citedListingIds },
       });
       return { reply: { text: reply.text, citedListingIds: reply.citedListingIds, outcome: facts.outcome } };
     })
     .addEdge(START, "supervisor")
-    .addConditionalEdges("supervisor", (s) => (s.plan.length > 0 ? s.plan : ["consultant"]), [
+    .addConditionalEdges("supervisor", (s) => (s.topic === "MARKET_OPINION" ? ["web"] : s.plan.length > 0 ? s.plan : ["consultant"]), [
+      "web",
       "inventory",
       "geo",
       "market",
@@ -115,6 +142,7 @@ export function buildRunGraph(deps: GraphDeps) {
     .addEdge("inventory", "rank")
     .addEdge("geo", "rank")
     .addEdge("market", "rank")
+    .addEdge("web", "consultant")
     .addEdge("rank", "consultant")
     .addEdge("consultant", END)
     .compile();

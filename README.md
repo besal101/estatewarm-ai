@@ -1,7 +1,7 @@
 # EstateSwarm AI
 
 Multi-tenant, agentic real-estate sales platform. See `project.md` for the mission and `docs/` for the specification.
-Progress per milestone is in `PROGRESS.md`. **Current state: M0–M3 done (foundation, inventory search, agent swarm, chat UI + broker dashboard).** All data is fictional, all providers are mocked.
+Progress per milestone is in `PROGRESS.md`. **Current state: M0–M3 done; M4 adapters built but not yet run against the real services.** All data is fictional; providers are mocked unless you switch them on.
 
 ## Layout
 
@@ -100,6 +100,56 @@ Only AVAILABLE listings are returned, nearest first. `distanceMeters` is straigh
 | `GET /v1/runs/:id/events` | customer (own) / staff | SSE progress; send `Last-Event-ID` to resume |
 | `GET /v1/opportunities[/:id]` | staff | pipeline; detail with requirement history, messages, run traces |
 
+### Questions in the chat (M5)
+
+Each message is sorted by simple rules (`packages/agents/src/topic.ts`) and answered by code, not by the model:
+
+| Buyer says | What happens |
+|---|---|
+| "What is the mortgage procedure?" | A general overview of the steps. With a rate and term ("5% over 25 years", optionally "30% down") it computes monthly payments for what they were last shown, with assumptions. Without them it asks; it never invents a rate. |
+| "Is Dubai a good market for investment?" | Says it can't predict the market and offers a broker. |
+| "Too expensive" / "too far" / "too small" | Re-orders the options the buyer already qualifies for (cheapest / closest / largest first). The budget is never widened automatically. |
+
+If the message also changes the requirements, the search runs too. Otherwise the run ends as `ANSWERED` and the listing cards stay. Phrasing the rules miss falls back to a normal search.
+
+### Sales API (M5)
+
+| Endpoint | Who | What |
+|---|---|---|
+| `POST /v1/conversations/:id/viewings` | customer | `{ listingId }` + `Idempotency-Key` → viewing REQUESTED and a pending approval |
+| `GET /v1/conversations/:id/viewings` | customer (own) / staff | viewings and their status |
+| `GET /v1/approvals` | staff | pending approvals |
+| `POST /v1/approvals/:id/decision` | staff | `{ decision: APPROVE\|REJECT, slots: [ISO...] }`; approving offers the slots |
+| `POST /v1/viewings/:id/confirm` | customer (own) | `{ slot }`: one of the offered slots; availability is re-checked |
+| `PUT /v1/consents` | customer | `{ channel: "CHAT", granted }`; revoking cancels queued follow-ups |
+| `POST /v1/opportunities/:id/follow-ups` | staff | `{ text, dueAt }`; the worker sends it only if consent, deal status and frequency still allow |
+| `POST /v1/opportunities/:id/takeover`, `/release` | staff | the AI stops replying while a broker has taken over |
+| `POST /v1/opportunities/:id/broker-messages` | staff | `{ text }` + `Idempotency-Key`; only after takeover |
+| `POST /v1/finance/mortgage` | anyone logged in | `{ priceFils, downPaymentPct, annualRatePct, termYears }` → estimate with assumptions |
+
+Follow-ups are chat messages only; there are no live channels (email, WhatsApp). Also `GET /v1/consents`.
+
+In the web UI: customers get "Request viewing", time picking, a mortgage estimate on each card, a follow-up consent checkbox and a notice when a broker takes over. Brokers get an approval queue on the pipeline, and on each opportunity: approve with times, take over / hand back, message the customer and schedule a follow-up.
+
+### Opinion questions: web research
+
+"Is it a good time to invest in Dubai?" cannot be answered from our listings. With `WEB_RESEARCH_PROVIDER=openai` in `.env` (uses `OPENAI_API_KEY` and `OPENAI_MODEL`; the model must support OpenAI's `web_search` tool; billed per search; `WEB_RESEARCH_DAILY_LIMIT`, default 50), the assistant searches the web and replies with a short summary plus its sources, labelled as "not my opinion, not financial advice, not verified". The default `mock` returns a fictional demo summary. A reply with no cited sources is discarded and the buyer gets the plain "I can't call the market" answer instead.
+
+### Negotiation and closing (M6, staff only)
+
+| Endpoint | What |
+|---|---|
+| `POST /v1/viewings/:id/complete` | the viewing happened; the deal becomes VIEWED |
+| `POST /v1/opportunities/:id/offers` | `{ listingId, amountFils, expiresAt }` + `Idempotency-Key`: draft an offer (only for a viewed, still available listing) |
+| `POST /v1/offers/:id/amend`, `/request-approval` | change the amount or expiry (cancels any approval); ask for approval |
+| `POST /v1/approvals/:id/decision` | a **different** person approves or rejects the offer; the approval covers exactly that amount, listing, customer and expiry |
+| `POST /v1/offers/:id/submit`, `/response` | record that you submitted the approved offer, then the seller's answer. **The system sends nothing to anyone.** |
+| `POST /v1/opportunities/:id/documentation/start`, `GET .../documents`, `POST .../documents/:code` | checklist: PENDING, RECEIVED, VERIFIED, in that order |
+| `POST /v1/opportunities/:id/transfer/start`, `/close` | every document verified, then `{ evidenceRef }` checked by the transfer verifier. Only the mock exists: references like `MOCK-TITLE-123456` verify |
+| `POST /v1/opportunities/:id/hold`, `/lost` | put on hold (returns to where it was) or mark lost |
+
+Offers expire by themselves: a timer in Postgres is swept by the worker every minute. The extra demo login is `manager-a@example.test`, the second pair of eyes for offers.
+
 ## Checks
 
 ```sh
@@ -113,6 +163,26 @@ pnpm test:e2e           # Playwright, real browser; needs pnpm build, db:migrate
 First time only: `pnpm --filter @estateswarm/web exec playwright install chromium`.
 
 CI (`.github/workflows/ci.yml`) runs all of the above plus migrate, seed and an API health check.
+
+## Real providers (opt-in, billed)
+
+Set in `.env`, then restart the API and worker. With nothing set, everything stays mocked and offline.
+
+```sh
+LLM_PROVIDER=openai
+OPENAI_API_KEY=...
+OPENAI_MODEL=...        # a model that supports strict JSON schema output
+MAPS_PROVIDER=google
+GOOGLE_MAPS_API_KEY=... # Geocoding API enabled
+```
+
+`pnpm test:smoke` calls the real services with those credentials, including the labeled evaluation set
+(`packages/tools/src/eval-cases.ts`). Without credentials it skips.
+
+- The model extracts requirements and writes a one-line opening. Code writes every price, listing and disclosure.
+- If OpenAI fails or hits its cap, rules take over and a warning is logged. If Google fails, the reply says which search was unavailable.
+- Emails and phone numbers are removed before a message is sent to the model.
+- Market comparables stay mocked until a data agreement exists. Road travel times are not implemented.
 
 ## Adding a migration
 

@@ -10,6 +10,7 @@
     "dev-token": "node --env-file-if-exists=../../.env dist/dev-token.js"
   },
   "dependencies": {
+    "@estateswarm/agents": "workspace:*",
     "@estateswarm/config": "workspace:*",
     "@estateswarm/contracts": "workspace:*",
     "@estateswarm/db": "workspace:*",
@@ -25,7 +26,6 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@estateswarm/agents": "workspace:*",
     "@types/express": "^5.0.6"
   }
 }
