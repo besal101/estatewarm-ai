@@ -3,6 +3,8 @@
 // What it returns is untrusted text from the internet: it is shown to the buyer labelled as such,
 // never used to change requirements, listings, prices or any decision.
 
+import type { Persona } from "./personas.js";
+
 export interface WebSource {
   title: string;
   url: string;
@@ -12,7 +14,7 @@ export interface WebAnswer {
   sources: WebSource[];
 }
 export interface WebResearchProvider {
-  answer(question: string, place: string | undefined): Promise<WebAnswer>;
+  answer(question: string, place: string | undefined, persona?: Pick<Persona, "name" | "role" | "voice">): Promise<WebAnswer>;
 }
 
 // FICTIONAL, for demos and tests.

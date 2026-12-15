@@ -1,6 +1,6 @@
 import { createInventorySource, type InventorySource } from "@estateswarm/agents";
 import { claimRun, createPool, migrate, seed, withTenant } from "@estateswarm/db";
-import { mockLlmProvider, mockMapsProvider, mockMarketProvider, mockWebResearchProvider, type MarketProvider } from "@estateswarm/tools";
+import { mockLlmProvider, mockMapsProvider, mockMarketProvider, mockWebResearchProvider, type AgentTool, type ChatAgentProvider, type MarketProvider } from "@estateswarm/tools";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { executeRun, startConversation, startTurn, type RunDeps } from "./index.js";
 
@@ -192,5 +192,103 @@ describe("duplicates and restarts (scenario 7)", () => {
     const { runId } = await say(await newConversation(), DUBAI_HILLS);
     expect(await executeRun(deps, { tenantId: TENANT_B, runId })).toBe("SKIPPED");
     expect((await runRow(runId)).status).toBe("QUEUED");
+  });
+});
+
+// The persona writes the reply itself and calls tools. A scripted "model" stands in for OpenAI.
+describe("agentic persona reply", () => {
+  type Script = (call: (name: string, args?: Record<string, unknown>) => Promise<unknown>) => Promise<string>;
+  const agentWith = (script: Script, seen: { toolErrors: string[]; persona?: string } = { toolErrors: [] }): ChatAgentProvider => ({
+    async reply(input) {
+      const observed = [JSON.stringify(input.context)];
+      const used: string[] = [];
+      seen.persona = input.persona.name;
+      const call = async (name: string, args: Record<string, unknown> = {}) => {
+        const tool = input.tools.find((x: AgentTool) => x.name === name)!;
+        try {
+          const result = await tool.run(args);
+          observed.push(JSON.stringify(result));
+          used.push(name);
+          return result;
+        } catch (error) {
+          seen.toolErrors.push((error as Error).message);
+          return { error: (error as Error).message };
+        }
+      };
+      return { text: await script(call), observed: observed.join("\n"), toolsUsed: used };
+    },
+  });
+  const consultantSummary = async (runId: string) =>
+    (await pool.query("SELECT summary FROM agent_tasks WHERE run_id = $1 AND agent = 'consultant'", [runId])).rows[0].summary as Record<string, unknown>;
+  const run = async (agent: ChatAgentProvider, text: string) => {
+    const conversationId = await newConversation();
+    const { runId } = await say(conversationId, text);
+    expect(await executeRun({ ...deps, agent }, { tenantId: TENANT_A, runId })).toBe("COMPLETED");
+    return runId;
+  };
+
+  it("lets the persona look things up and write the answer; code adds the label and the demo-data note", async () => {
+    const seen = { toolErrors: [] as string[] };
+    const runId = await run(
+      agentWith(async (call) => {
+        await call("get_shortlist");
+        await call("mortgage_estimate", { priceAed: 1250000, annualRatePct: 5, termYears: 25 }); // the buyer gave no rate: refused
+        return "I found a few good matches near Dubai Hills. The 1BR apartment with the park view is AED 1,250,000. Which matters more to you, space or location?";
+      }, seen),
+      DUBAI_HILLS,
+    );
+    const [reply] = await replies(runId);
+    expect(reply).toMatch(/^Priya, Buyer's Agent \(AI assistant\)\nI found a few good matches/);
+    expect(reply).toContain("Demo data: these listings are fictional.");
+    expect(seen.toolErrors.join()).toContain("has not given a rate");
+    expect(await consultantSummary(runId)).toMatchObject({ agentic: true, persona: "Priya", toolsUsed: ["get_shortlist"] });
+    expect((await recommended(runId)).length).toBeGreaterThan(0); // the cards still come from the code-run search
+  });
+
+  it("falls back to the code-written answer when the persona states a figure nobody gave it", async () => {
+    const runId = await run(agentWith(async () => "Great news, there is a 1BR for only AED 999,999 right now."), DUBAI_HILLS);
+    const [reply] = await replies(runId);
+    expect(reply).not.toContain("999,999");
+    expect(reply).toContain("1BR apartment, park view: AED 1,250,000");
+    expect(await consultantSummary(runId)).toMatchObject({ agentFellBack: expect.stringContaining("999999") });
+  });
+
+  it("answers a market question by calling web research, and code adds the sources", async () => {
+    const seen = { toolErrors: [] as string[], persona: undefined as string | undefined };
+    const runId = await run(
+      agentWith(async (call) => {
+        await call("web_research", { question: "Is Dubai property a good investment now?" });
+        return "Opinions are split, and nobody can promise where prices go. It depends on the building and how long you hold.";
+      }, seen),
+      "Do you think the Dubai market is good for investment now?",
+    );
+    const [reply] = await replies(runId);
+    expect(reply).toMatch(/^(Nadia, Market Analyst|Rajan, Investment Advisor) \(AI assistant\)\nOpinions are split/);
+    expect(reply).toContain("Sources:");
+    expect(reply).toContain("https://example.com/dubai-market");
+    expect(await recommended(runId)).toHaveLength(0);
+  });
+
+  it("falls back when the agent crashes", async () => {
+    const broken: ChatAgentProvider = { reply: async () => { throw new Error("openai down"); } };
+    const runId = await run(broken, DUBAI_HILLS);
+    expect((await replies(runId))[0]).toContain("Here are");
+    expect(await consultantSummary(runId)).toMatchObject({ agentFellBack: "openai down" });
+  });
+});
+
+describe("a question about a listing already shown", () => {
+  it("is answered from what was shown, without changing the budget or searching again", async () => {
+    const conversationId = await newConversation();
+    const first = await say(conversationId, DUBAI_HILLS);
+    await executeRun(deps, { tenantId: TENANT_A, runId: first.runId });
+
+    const second = await say(conversationId, "Do you think 1050000 studio is good fit ?");
+    expect(await executeRun(deps, { tenantId: TENANT_A, runId: second.runId })).toBe("COMPLETED");
+    expect(await runRow(second.runId)).toMatchObject({ outcome: "ANSWERED", requirements_version: (await runRow(first.runId)).requirements_version });
+    const [reply] = await replies(second.runId);
+    expect(reply).toContain("how the options I showed you stack up");
+    expect(reply).toContain("1BR apartment, park view: AED 1,250,000, 1 bedroom");
+    expect(reply).not.toContain("AED 1,000,000–AED 1,050,000"); // the budget was not rewritten from "1050000"
   });
 });

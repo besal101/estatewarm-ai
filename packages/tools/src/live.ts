@@ -2,6 +2,8 @@ import { RequirementsPatchSchema, type RequirementsPatch } from "@estateswarm/co
 import { mockLlmProvider, mockExtract, templateResponse, type LlmProvider } from "./llm.js";
 import { mockMapsProvider, type MapsProvider } from "./maps.js";
 import { mockMarketProvider, type MarketProvider } from "./market.js";
+import type { AgentInput, AgentOutput, ChatAgentProvider } from "./agent.js";
+import { personaPrompt } from "./personas.js";
 import { cleanWebAnswer, mockWebResearchProvider, type WebResearchProvider } from "./webresearch.js";
 
 // Real (paid) providers. Off unless LLM_PROVIDER / MAPS_PROVIDER select them.
@@ -87,13 +89,13 @@ interface ResponsesOutput {
 // Uses OpenAI's built-in web search tool: the model searches, we never fetch arbitrary URLs ourselves.
 export function openAiWebResearchProvider(apiKey: string, model: string, call: Call): WebResearchProvider {
   return {
-    async answer(question, place) {
+    async answer(question, place, persona) {
       const body = (await call("https://api.openai.com/v1/responses", {
         method: "POST",
         headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
         body: JSON.stringify({
           model,
-          instructions: WEB_INSTRUCTIONS,
+          instructions: persona ? `${WEB_INSTRUCTIONS} Write as ${persona.name}, a ${persona.role}. Style: ${persona.voice}` : WEB_INSTRUCTIONS,
           tools: [{ type: "web_search" }],
           max_output_tokens: 1200,
           input: JSON.stringify({ place: place ?? "Dubai", question: redact(question).slice(0, 500) }),
@@ -105,6 +107,61 @@ export function openAiWebResearchProvider(apiKey: string, model: string, call: C
       const answer = cleanWebAnswer(text, sources);
       if (!answer.summary || answer.sources.length === 0) throw new Error("web research returned no cited answer"); // no sources, no answer
       return answer;
+    },
+  };
+}
+
+interface ChatMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | null;
+  tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
+  tool_call_id?: string;
+}
+
+// Tool-calling loop on OpenAI chat completions. At most `maxSteps` model calls; the last one may not use tools.
+export function openAiChatAgent(apiKey: string, model: string, call: Call): ChatAgentProvider {
+  return {
+    async reply(input: AgentInput): Promise<AgentOutput> {
+      const context = JSON.stringify(input.context);
+      const messages: ChatMessage[] = [
+        { role: "system", content: personaPrompt(input.persona) },
+        { role: "user", content: JSON.stringify({ context: JSON.parse(context), buyerMessage: redact(input.userText.slice(0, 1500)) }) },
+      ];
+      const observed: string[] = [context];
+      const used: string[] = [];
+      const tools = input.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
+      for (let step = 1; step <= input.maxSteps; step++) {
+        const last = step === input.maxSteps;
+        const body = (await call("https://api.openai.com/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+          body: JSON.stringify({ model, max_completion_tokens: 1200, messages, ...(last ? {} : { tools, tool_choice: "auto" }) }),
+        })) as { choices?: { message?: ChatMessage }[] };
+        const message = body.choices?.[0]?.message;
+        if (!message) throw new Error("agent: empty response");
+        if (message.tool_calls?.length && !last) {
+          messages.push({ role: "assistant", content: message.content ?? null, tool_calls: message.tool_calls });
+          for (const c of message.tool_calls) {
+            const tool = input.tools.find((t) => t.name === c.function.name); // only tools we offered
+            let result: unknown;
+            try {
+              if (!tool) throw new Error("unknown tool");
+              result = await tool.run(JSON.parse(c.function.arguments || "{}") as Record<string, unknown>);
+              used.push(tool.name);
+            } catch (error) {
+              result = { error: error instanceof Error ? error.message.slice(0, 200) : "failed" };
+            }
+            const text = JSON.stringify(result);
+            observed.push(text);
+            messages.push({ role: "tool", tool_call_id: c.id, content: text });
+          }
+          continue;
+        }
+        const text = (message.content ?? "").trim();
+        if (!text) throw new Error("agent: empty reply");
+        return { text, observed: observed.join("\n"), toolsUsed: used };
+      }
+      throw new Error("agent: no reply");
     },
   };
 }
@@ -163,7 +220,7 @@ export function openAiLlmProvider(apiKey: string, model: string, call: Call): Ll
       try {
         const { intent, location, purpose } = facts.requirements;
         const { opening } = await complete(
-          OPENING_PROMPT,
+          facts.persona ? `${OPENING_PROMPT} Speak as ${facts.persona.name}, a ${facts.persona.role}. Style: ${facts.persona.voice}` : OPENING_PROMPT,
           JSON.stringify({ outcome: facts.outcome, intent, location, purpose }),
           { opening: { type: "string" } },
         );
@@ -221,6 +278,8 @@ export interface ProviderConfig {
   MAPS_DAILY_CALL_LIMIT: number;
   WEB_RESEARCH_PROVIDER: "mock" | "openai";
   WEB_RESEARCH_DAILY_LIMIT: number;
+  CHAT_AGENT?: "off" | "openai" | undefined;
+  CHAT_AGENT_DAILY_LIMIT?: number | undefined;
 }
 
 // The one place that decides mock or real. loadConfig() has already checked that keys exist.
@@ -246,5 +305,10 @@ export function createProviders(config: ProviderConfig, fetchFn: Fetch = fetch) 
     config.WEB_RESEARCH_PROVIDER === "openai"
       ? openAiWebResearchProvider(config.OPENAI_API_KEY!, config.OPENAI_MODEL!, createCaller("openai-web", config.WEB_RESEARCH_DAILY_LIMIT, 40_000, fetchFn))
       : mockWebResearchProvider;
-  return { llm, maps, market, web };
+  // Optional: the persona writes the whole reply and calls tools itself. Off unless CHAT_AGENT=openai.
+  const agent: ChatAgentProvider | undefined =
+    config.CHAT_AGENT === "openai"
+      ? openAiChatAgent(config.OPENAI_API_KEY!, config.OPENAI_MODEL!, createCaller("openai-agent", config.CHAT_AGENT_DAILY_LIMIT ?? 300, 20_000, fetchFn))
+      : undefined;
+  return { llm, maps, market, web, agent };
 }

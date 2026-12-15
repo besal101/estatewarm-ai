@@ -131,6 +131,14 @@ Follow-ups are chat messages only; there are no live channels (email, WhatsApp).
 
 In the web UI: customers get "Request viewing", time picking, a mortgage estimate on each card, a follow-up consent checkbox and a notice when a broker takes over. Brokers get an approval queue on the pipeline, and on each opportunity: approve with times, take over / hand back, message the customer and schedule a follow-up.
 
+### Personas
+
+Replies are written in the voice of one of three personas, adapted from [hoangtng/real-estate-agents](https://github.com/hoangtng/real-estate-agents) (MIT, `third-party/real-estate-agents/`): Priya (Buyer's Agent, searches, mortgage, objections), Rajan (Investment Advisor, market questions from an investor) and Nadia (Market Analyst, other market questions). Every reply starts with a label such as "Nadia, Market Analyst (AI assistant)". A persona changes only the wording; figures and listings still come from code. The full original 12 agents and 12 skills are in `.claude/agents` and `.claude/skills` for Claude Code; they are US-specific and not used by the app.
+
+#### Agentic replies (`CHAT_AGENT=openai`)
+
+With `CHAT_AGENT=openai` the persona's full prompt (voice, mission, principles) runs as a tool-using agent: it decides whether to call `get_shortlist`, `mortgage_estimate`, `gross_yield` or `web_research`, then writes the reply (up to 5 model calls; `CHAT_AGENT_DAILY_LIMIT`, default 300 calls a day). The tools are read-only and fixed. A rate, term or rent is accepted only if the buyer typed it. Before a reply is shown, code checks that every figure came from the facts, a tool result or the buyer's own words, and that it has no links, promises or "I booked it" claims; otherwise the plain code-written answer is sent and the run trace says why (`agentFellBack`). Labels, source lists, mortgage assumptions and the demo-data note are added by code. Off by default.
+
 ### Opinion questions: web research
 
 "Is it a good time to invest in Dubai?" cannot be answered from our listings. With `WEB_RESEARCH_PROVIDER=openai` in `.env` (uses `OPENAI_API_KEY` and `OPENAI_MODEL`; the model must support OpenAI's `web_search` tool; billed per search; `WEB_RESEARCH_DAILY_LIMIT`, default 50), the assistant searches the web and replies with a short summary plus its sources, labelled as "not my opinion, not financial advice, not verified". The default `mock` returns a fictional demo summary. A reply with no cited sources is discarded and the buyer gets the plain "I can't call the market" answer instead.

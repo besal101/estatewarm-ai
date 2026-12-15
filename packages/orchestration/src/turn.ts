@@ -1,4 +1,4 @@
-import { mergeRequirements, updateRequirements } from "@estateswarm/agents";
+import { classifyTopic, mergeRequirements, updateRequirements } from "@estateswarm/agents";
 import { RequirementsPatchSchema, type RequirementsPatch } from "@estateswarm/contracts";
 import {
   createConversation,
@@ -78,7 +78,9 @@ export async function startTurn(deps: TurnDeps, input: z.input<typeof TurnInputS
     const radius = deps.config.DEFAULT_RADIUS_METERS;
     const { requirements, changed } = patch
       ? mergeRequirements(current, patch, radius) // form edit: structured already, no LLM needed
-      : await updateRequirements(deps.llm, current, text!, radius);
+      : classifyTopic(text!) === "LISTING_QUESTION"
+        ? { requirements: current, changed: false } // "is the 1,050,000 studio a good fit?" is a question, not a new budget
+        : await updateRequirements(deps.llm, current, text!, radius);
     if (changed) await saveRequirements(db, tenantId, conversation.opportunityId, requirements);
 
     const content = patch ? describePatch(patch) : text!;

@@ -24,7 +24,7 @@ export function decideFacts(
   plan: ResearchTask[],
   results: TaskResult[],
   ranked: RankedListing[],
-  extra: { intro?: string[]; objection?: ResponseFacts["objection"]; answeredOnly?: boolean } = {},
+  extra: { intro?: string[]; objection?: ResponseFacts["objection"]; answeredOnly?: boolean; persona?: ResponseFacts["persona"] } = {},
 ): ResponseFacts {
   const failed = results.filter((t) => t.status === "FAILED");
   const listingSources = results.filter((t) => t.agent === "inventory" || t.agent === "geo");
@@ -50,6 +50,7 @@ export function decideFacts(
     unavailableSources: failed.map((t) => SOURCE_NAMES[t.agent as ResearchTask] ?? t.agent),
     ...(extra.intro?.length ? { intro: extra.intro } : {}),
     ...(extra.objection ? { objection: extra.objection } : {}),
+    ...(extra.persona ? { persona: extra.persona } : {}),
     questions: QUESTIONS.filter(([field]) => requirements[field] === undefined)
       .map(([, question]) => question)
       .slice(0, 2),

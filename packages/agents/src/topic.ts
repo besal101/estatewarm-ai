@@ -5,15 +5,17 @@ import type { RankedListing } from "./ranking.js";
 // What the buyer's message is about. Rules, not a model: cheap, testable, and the answers below are
 // written by code (docs/security.md: financial figures come from code, no investment or legal advice).
 // shortcut: keyword rules miss unusual phrasing (it then falls back to a normal search); add an LLM classifier if that hurts.
-export type Topic = "SEARCH" | "MORTGAGE" | "MARKET_OPINION" | "OBJECTION_PRICE" | "OBJECTION_DISTANCE" | "OBJECTION_SIZE";
+export type Topic = "SEARCH" | "MORTGAGE" | "MARKET_OPINION" | "LISTING_QUESTION" | "OBJECTION_PRICE" | "OBJECTION_DISTANCE" | "OBJECTION_SIZE";
 
 // A question word at the start of a sentence, or a question mark. "I will pay by mortgage" is not a question.
 const ASKS = /\?|(?:^|[.!]\s*)(?:what|how|can|could|do|does|is|are|which|explain|tell me)\b/i;
 
 export function classifyTopic(text: string): Topic {
   const t = text.slice(0, 2000);
-  if (/\bmarket\b.*\b(good|bad|safe|risky|crash|bubble|going up|go up|worth)\b|\b(good|right|best) time to (buy|invest)\b|\bgood (for )?investment\b|\bwill prices\b|\b(good|great|high|decent|guaranteed|expected) (returns?|roi|yield)\b|\b(returns?|roi|yield|rental income|appreciat\w*|capital gains?) (on|from|of)\b|\bget (a )?(good )?returns?\b|\bworth (it|investing)\b|\bprofit(able)?\b/i.test(t)) return "MARKET_OPINION";
+  if (/\bmarket\b.*\b(good|bad|safe|risky|crash|bubble|going up|go up|worth)\b|\b(good|right|best) time to (buy|invest)\b|\bgood (for )?investment\b|\bwill prices\b|\b(good|great|high|decent|guaranteed|expected) (returns?|roi|yield)\b|\b(returns?|roi|yield|rental income|appreciat\w*|capital gains?) (on|from|of)\b|\bget (a )?(good )?returns?\b|\bworth investing\b|\bprofit(able)?\b/i.test(t)) return "MARKET_OPINION";
   if (/\b(mortgage|home loan|loan|financing|interest rate|down ?payment|monthly payment|installments?)\b/i.test(t) && ASKS.test(t)) return "MORTGAGE";
+  // "Do you think the 1,050,000 studio is a good fit?": a question about what was already shown, not a new search.
+  if (ASKS.test(t) && /\b(good|right|great|best|decent|suitable|worth)\b.{0,20}\b(fit|deal|buy|option|choice|one|for me)\b|\bworth (it|buying)\b|\bsuit(s|able)? (me|us)\b/i.test(t) && !/\binvest|return|roi|yield|market/i.test(t)) return "LISTING_QUESTION";
   if (/\btoo (expensive|pricey|high|much)\b|\b(over|above|beyond|out of) (my )?budget\b|\bcan'?t afford\b|\bcheaper\b|\bmore affordable\b/i.test(t)) return "OBJECTION_PRICE";
   if (/\btoo far\b|\bcloser\b|\bnearer\b/i.test(t)) return "OBJECTION_DISTANCE";
   if (/\btoo (small|tiny|cramped)\b|\bbigger\b|\blarger\b|\bmore space\b/i.test(t)) return "OBJECTION_SIZE";
@@ -68,6 +70,9 @@ export function reorderForObjection(ranked: RankedListing[], topic: Topic): Rank
 export interface NoteListing {
   title: string;
   priceFils: number;
+  bedrooms?: number | null | undefined;
+  areaSqft?: number | null | undefined;
+  distanceMeters?: number | undefined;
 }
 
 const aed = (fils: number) => `AED ${Math.round(fils / 100).toLocaleString("en-US")}`;
@@ -87,6 +92,18 @@ export function topicNotes(topic: Topic, hints: FinanceHints, listings: NoteList
     case "MARKET_OPINION":
       if (web) return webNotes(web, hints, listings);
       return [...yieldNotes(hints, listings), "I can't call the market or promise a return, and anyone who does is guessing. What decides it is the price you pay, the rent you actually get, service charges, empty months and fees, plus whatever the market does later. A broker can sanity-check those numbers for you. Meanwhile, here's what fits your budget so you can compare:"];
+    case "LISTING_QUESTION":
+      return listings.length === 0
+        ? ["I haven't shown you anything yet, so I have nothing to compare. Tell me where and your budget and I'll find some options."]
+        : [
+            "Here's how the options I showed you stack up, so you can judge the fit:",
+            ...listings.slice(0, 3).map((l) => {
+              const beds = l.bedrooms === undefined || l.bedrooms === null ? "" : l.bedrooms === 0 ? ", studio" : `, ${l.bedrooms} bedroom${l.bedrooms > 1 ? "s" : ""}`;
+              const dist = l.distanceMeters === undefined ? "" : `, ${(l.distanceMeters / 1000).toFixed(1)} km from your area`;
+              return `- ${l.title}: ${aed(l.priceFils)}${beds}${dist}`;
+            }),
+            "Whether one is right for you depends on what matters most: space, location or price. Tell me which and I'll say which fits best.",
+          ];
     case "OBJECTION_PRICE":
       return ["Understood, price matters. I can't change what a seller asks, and I won't stretch your budget on my own. These are the lowest-priced options within your current budget:"];
     case "OBJECTION_DISTANCE":

@@ -28,14 +28,17 @@ const EnvSchema = z.object({
   // Web research for opinion questions. Billed per search when "openai" (uses the OpenAI key and model above).
   WEB_RESEARCH_PROVIDER: z.enum(["mock", "openai"]).default("mock"),
   WEB_RESEARCH_DAILY_LIMIT: z.coerce.number().int().positive().default(50),
+  // The persona writes the whole chat reply and calls tools itself (a few billed model calls per message). Off by default.
+  CHAT_AGENT: z.enum(["off", "openai"]).default("off"),
+  CHAT_AGENT_DAILY_LIMIT: z.coerce.number().int().positive().default(300),
   MARKET_PROVIDER: z.literal("mock").default("mock"),
   LIVE_COMMUNICATIONS_ENABLED: z.literal("false").default("false"),
 }).superRefine((env, ctx) => {
   const need = (on: boolean, key: "OPENAI_API_KEY" | "OPENAI_MODEL" | "GOOGLE_MAPS_API_KEY") => {
     if (on && !env[key]) ctx.addIssue({ code: "custom", path: [key], message: `${key} is required` });
   };
-  need(env.LLM_PROVIDER === "openai" || env.WEB_RESEARCH_PROVIDER === "openai", "OPENAI_API_KEY");
-  need(env.LLM_PROVIDER === "openai" || env.WEB_RESEARCH_PROVIDER === "openai", "OPENAI_MODEL");
+  need(env.LLM_PROVIDER === "openai" || env.WEB_RESEARCH_PROVIDER === "openai" || env.CHAT_AGENT === "openai", "OPENAI_API_KEY");
+  need(env.LLM_PROVIDER === "openai" || env.WEB_RESEARCH_PROVIDER === "openai" || env.CHAT_AGENT === "openai", "OPENAI_MODEL");
   need(env.MAPS_PROVIDER === "google", "GOOGLE_MAPS_API_KEY");
 });
 

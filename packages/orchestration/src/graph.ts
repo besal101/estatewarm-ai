@@ -1,7 +1,8 @@
 import { consultantAgent, decideFacts, geoAgent, inventoryAgent, marketAgent, planTasks, rankListings, reorderForObjection, runTask, topicNotes } from "@estateswarm/agents";
 import type { FinanceHints, NoteListing, RankedListing, ResearchDeps, ResearchTask, TaskResult, Topic } from "@estateswarm/agents";
 import { RequirementsSchema, type AgentContext, type Listing, type RequirementsDraft, type RunOutcome } from "@estateswarm/contracts";
-import type { Comparable, ConsultantReply, LlmProvider, ResolvedLocation, WebAnswer, WebResearchProvider } from "@estateswarm/tools";
+import { runAgentReply } from "./agent-reply.js";
+import { personaFor, personaLabel, type ChatAgentProvider, type Comparable, type ConsultantReply, type LlmProvider, type ResolvedLocation, type WebAnswer, type WebResearchProvider } from "@estateswarm/tools";
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 
 // One turn of the agent swarm as a LangGraph graph:
@@ -46,6 +47,7 @@ export interface TaskRecord {
 export interface GraphDeps extends ResearchDeps {
   llm: LlmProvider;
   web: WebResearchProvider;
+  agent?: ChatAgentProvider | undefined; // when set, the persona writes the reply itself (see agent-reply.ts)
   taskTimeoutMs: number;
   record: (task: TaskRecord) => Promise<void>; // persists each agent's result as soon as it finishes
   taskStarted: (agent: string) => Promise<void>; // progress event for the UI
@@ -91,7 +93,7 @@ export function buildRunGraph(deps: GraphDeps) {
       // A web search is slower than the other tasks, so it gets what is left of the run's deadline (at most 30 s).
       const budget = Math.max(1, Math.min(30_000, Date.parse(s.ctx.deadline) - Date.now() - 500));
       const r = await runTask(s.ctx, "web", budget, async () => {
-        const data = await deps.web.answer(s.question, s.requirements.location);
+        const data = await deps.web.answer(s.question, s.requirements.location, personaFor(s.topic, s.requirements.purpose));
         return { data, evidence: data.sources.map((x) => ({ source: "web", sourceId: x.url, observedAt: new Date().toISOString() })) };
       });
       await record(r, { sources: r.data?.sources.length ?? 0 });
@@ -117,22 +119,49 @@ export function buildRunGraph(deps: GraphDeps) {
       const ranked = s.ranked ?? [];
       const shown = ranked.slice(0, 3).map((r) => ({ title: r.listing.title, priceFils: r.listing.priceFils }));
       const objection = ({ OBJECTION_PRICE: "PRICE", OBJECTION_DISTANCE: "DISTANCE", OBJECTION_SIZE: "SIZE" } as const)[s.topic as "OBJECTION_PRICE"];
+      const persona = personaFor(s.topic, s.requirements.purpose);
       const facts = decideFacts(s.requirements, s.plan, results, ranked, {
         intro: topicNotes(s.topic, s.hints, shown.length > 0 ? shown : s.previous, s.webResult?.status === "SUCCESS" ? s.webResult.data : undefined),
         ...(objection ? { objection } : {}),
         answeredOnly: !s.research && s.topic !== "SEARCH",
+        persona,
       });
+      // Agentic path: the persona calls tools and writes the reply; anything that fails the checks falls back below.
+      let agentic: Awaited<ReturnType<typeof runAgentReply>> | undefined;
+      if (deps.agent && ["SHORTLIST", "NO_MATCHES", "NEED_DETAILS", "ANSWERED"].includes(facts.outcome)) {
+        const budget = Math.max(1, Date.parse(s.ctx.deadline) - Date.now() - 1000);
+        let timer: NodeJS.Timeout | undefined;
+        const timeout = new Promise<{ ok: false; reason: string }>((resolve) => {
+          timer = setTimeout(() => resolve({ ok: false, reason: "agent timed out" }), budget);
+        });
+        agentic = await Promise.race([
+          runAgentReply({ agent: deps.agent, web: deps.web, persona, question: s.question, requirements: s.requirements, facts, ranked, previous: s.previous, hints: s.hints, maxSteps: 5 }),
+          timeout,
+        ]);
+        clearTimeout(timer);
+      }
+      if (agentic?.ok) {
+        await deps.record({
+          agent: "consultant",
+          status: "SUCCESS",
+          durationMs: Date.now() - started,
+          summary: { outcome: facts.outcome, topic: s.topic, persona: persona.name, agentic: true, toolsUsed: agentic.toolsUsed },
+        });
+        const cited = facts.outcome === "SHORTLIST" ? facts.shortlist.map((l) => l.id) : [];
+        return { reply: { text: `${personaLabel(persona)}\n${agentic.text}`, citedListingIds: cited, outcome: facts.outcome } };
+      }
       const reply = await consultantAgent(deps.llm, facts);
       await deps.record({
         agent: "consultant",
         status: "SUCCESS",
         durationMs: Date.now() - started,
-        summary: { outcome: facts.outcome, topic: s.topic, grounded: reply.grounded, cited: reply.citedListingIds },
+        summary: { outcome: facts.outcome, topic: s.topic, grounded: reply.grounded, cited: reply.citedListingIds, ...(agentic && !agentic.ok ? { agentFellBack: agentic.reason } : {}) },
       });
-      return { reply: { text: reply.text, citedListingIds: reply.citedListingIds, outcome: facts.outcome } };
+      // The buyer always sees who is talking, and that it is an AI.
+      return { reply: { text: `${personaLabel(persona)}\n${reply.text}`, citedListingIds: reply.citedListingIds, outcome: facts.outcome } };
     })
     .addEdge(START, "supervisor")
-    .addConditionalEdges("supervisor", (s) => (s.topic === "MARKET_OPINION" ? ["web"] : s.plan.length > 0 ? s.plan : ["consultant"]), [
+    .addConditionalEdges("supervisor", (s) => (s.topic === "MARKET_OPINION" && !deps.agent ? ["web"] : s.plan.length > 0 ? s.plan : ["consultant"]), [
       "web",
       "inventory",
       "geo",

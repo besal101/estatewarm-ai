@@ -16,13 +16,14 @@ import {
   type Pool,
   type PoolClient,
 } from "@estateswarm/db";
-import type { LlmProvider, WebResearchProvider } from "@estateswarm/tools";
+import type { ChatAgentProvider, LlmProvider, WebResearchProvider } from "@estateswarm/tools";
 import { buildRunGraph } from "./graph.js";
 
 export interface RunDeps extends ResearchDeps {
   pool: Pool;
   llm: LlmProvider;
   web: WebResearchProvider;
+  agent?: ChatAgentProvider | undefined;
   config: { TASK_TIMEOUT_MS: number; RUN_DEADLINE_MS: number };
 }
 
@@ -51,7 +52,7 @@ export async function executeRun(deps: RunDeps, { tenantId, runId }: RunJob): Pr
         text: await getMessageText(db, tenantId, run.triggerMessageId),
         previousRun,
         // Only listings that are still available are worth talking about.
-        previous: shown.filter((r) => r.listing.status === "AVAILABLE").slice(0, 3).map((r) => ({ title: r.listing.title, priceFils: r.listing.priceFils })),
+        previous: shown.filter((r) => r.listing.status === "AVAILABLE").slice(0, 3).map((r) => ({ title: r.listing.title, priceFils: r.listing.priceFils, bedrooms: r.listing.bedrooms, areaSqft: r.listing.areaSqft, distanceMeters: r.listing.distanceMeters })),
       };
     });
     const topic = classifyTopic(text);

@@ -22,6 +22,7 @@ export interface ResponseFacts {
   questions: string[]; // at most two qualification questions
   intro?: string[]; // paragraphs written by code (mortgage steps, objection framing); said before anything else
   objection?: "PRICE" | "DISTANCE" | "SIZE";
+  persona?: { name: string; role: string; voice: string }; // how to sound; never changes the facts
 }
 
 export interface ConsultantReply {
