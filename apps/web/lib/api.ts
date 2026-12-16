@@ -1,4 +1,4 @@
-import type { Listing, RequirementsDraft, RequirementsPatch } from "@estateswarm/contracts";
+import type { WorkflowStep, Listing, RequirementsDraft, RequirementsPatch } from "@estateswarm/contracts";
 
 // Everything the web app needs to talk to the API. Only `import type` from contracts,
 // so no server code ends up in the browser bundle.
@@ -11,6 +11,7 @@ export interface Session {
   token: string;
   role: "CUSTOMER" | "BROKER" | "MANAGER" | "ADMIN";
   displayName: string;
+  prov?: {count:number; asOf:string};
 }
 
 export const session = {
@@ -87,6 +88,7 @@ export interface RunSummary {
 
 export interface RunDetail extends RunSummary {
   recommendations: Recommendation[];
+  steps: WorkflowStep[];
 }
 
 export interface OpportunitySummary {
@@ -160,10 +162,11 @@ export type { RequirementsDraft, RequirementsPatch };
 
 // ---- HTTP ----
 
-export async function api<T>(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
+export async function api<T>(path: string, init: { signal?: AbortSignal; method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
   const s = session.get();
   const res = await fetch(API_URL + path, {
     method: init.method ?? "GET",
+    signal: init.signal ?? null,
     headers: {
       "content-type": "application/json",
       ...(s ? { authorization: `Bearer ${s.token}` } : {}),

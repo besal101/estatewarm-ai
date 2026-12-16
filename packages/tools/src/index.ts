@@ -24,3 +24,6 @@ export { PERSONAS, personaFor, personaLabel, personaPrompt, type Persona } from 
 export { cleanWebAnswer, mockWebResearchProvider, type WebAnswer, type WebResearchProvider, type WebSource } from "./webresearch.js";
 export { createProviders, type ProviderConfig } from "./live.js";
 export { mockTransferVerifier, type TransferVerification, type TransferVerifier } from "./transfer.js";
+export { FOCUS, type Focus, type Specialist, type SpecialistInput, type SpecialistProvider } from "./specialists.js";
+
+export { spokenNumbers } from "./spoken.js";

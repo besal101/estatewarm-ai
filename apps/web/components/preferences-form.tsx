@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { aed, type RequirementsDraft, type RequirementsPatch } from "../lib/api";
+import { session, aed, type RequirementsDraft, type RequirementsPatch } from "../lib/api";
 
 // Shows what we know about the buyer and lets them correct it directly.
 // Unknown values are shown as "not specified", never filled in with a guess.
@@ -11,6 +11,7 @@ export function PreferencesForm(props: {
   onSave: (patch: RequirementsPatch) => void;
 }) {
   const r = props.requirements;
+  const prov = session.get()?.prov;
   const [minAed, setMinAed] = useState("");
   const [maxAed, setMaxAed] = useState("");
   const [bedrooms, setBedrooms] = useState("");
@@ -40,7 +41,7 @@ export function PreferencesForm(props: {
   const unknown = <em className="muted">not specified</em>;
   return (
     <section className="panel">
-      <h2 style={{ marginTop: 0, fontSize: 18 }}>Your preferences</h2>
+
       <dl>
         <dt>Intent</dt>
         <dd>{r.intent?.toLowerCase() ?? unknown}</dd>
@@ -52,11 +53,12 @@ export function PreferencesForm(props: {
             ? `${r.minBudgetFils !== undefined ? aed(r.minBudgetFils) : "any"} – ${r.maxBudgetFils !== undefined ? aed(r.maxBudgetFils) : "any"}`
             : unknown}
         </dd>
-        <dt>Radius</dt>
+        {prov ? <><dt>Area matching</dt><dd>Community or building</dd></> : <><dt>Radius</dt>
         <dd>
           {r.radiusMeters !== undefined ? `${r.radiusMeters / 1000} km` : unknown}
           {r.radiusAssumed && <span className="muted"> (assumed)</span>}
         </dd>
+        </>}
         <dt>Bedrooms</dt>
         <dd>{r.bedrooms ?? unknown}</dd>
         <dt>Purpose</dt>
@@ -78,10 +80,10 @@ export function PreferencesForm(props: {
           Bedrooms
           <input inputMode="numeric" value={bedrooms} onChange={(e) => setBedrooms(e.target.value)} />
         </label>
-        <label>
+        {!prov && <label>
           Radius (km)
           <input inputMode="decimal" value={radiusKm} onChange={(e) => setRadiusKm(e.target.value)} />
-        </label>
+        </label>}
         <p>
           <button type="submit" disabled={props.disabled}>
             Update preferences

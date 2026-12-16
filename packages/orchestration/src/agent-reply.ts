@@ -1,6 +1,6 @@
-import { groundAgentText, mortgageEstimate, grossYield, type FinanceHints, type NoteListing, type RankedListing } from "@estateswarm/agents";
+import { groundAgentText, mortgageEstimate, grossYield, type FinanceHints, type NoteListing } from "@estateswarm/agents";
 import type { RequirementsDraft } from "@estateswarm/contracts";
-import type { AgentTool, ChatAgentProvider, Persona, WebAnswer, WebResearchProvider } from "@estateswarm/tools";
+import type { AgentTool, ChatAgentProvider, Persona, WebAnswer } from "@estateswarm/tools";
 import type { ResponseFacts } from "@estateswarm/tools";
 
 const aed = (fils: number) => Math.round(fils / 100);
@@ -8,12 +8,12 @@ const host = (url: string) => new URL(url).hostname.replace(/^www\./, "");
 
 export interface AgentTurn {
   agent: ChatAgentProvider;
-  web: WebResearchProvider;
+  voice?: boolean;
+  web?: WebAnswer;
   persona: Persona;
   question: string;
   requirements: RequirementsDraft;
   facts: ResponseFacts;
-  ranked: RankedListing[];
   previous: NoteListing[];
   hints: FinanceHints;
   maxSteps: number;
@@ -25,18 +25,17 @@ export type AgentReply = { ok: true; text: string; toolsUsed: string[] } | { ok:
 // read-only tools with fixed shapes, rate/term/rent only from the buyer's own words, and every required
 // disclaimer, source list and "demo data" note added by code, not by the model.
 export async function runAgentReply(t: AgentTurn): Promise<AgentReply> {
-  const shortlist = t.ranked.slice(0, 5).map((r) => ({
-    id: r.listing.id,
-    title: r.listing.title,
-    priceAed: aed(r.listing.priceFils),
-    bedrooms: r.listing.bedrooms,
-    areaSqft: r.listing.areaSqft ?? null,
-    distanceKm: r.listing.distanceMeters === undefined ? null : Math.round(r.listing.distanceMeters / 100) / 10,
+  const shortlist = t.facts.shortlist.map((r) => ({
+    title: r.title,
+    priceAed: aed(r.priceFils),
+    bedrooms: r.bedrooms,
+    areaSqft: r.areaSqft ?? null,
+    distanceKm: r.distanceMeters === undefined ? null : Math.round(r.distanceMeters / 100) / 10,
   }));
   const prior = t.previous.map((p) => ({ title: p.title, priceAed: aed(p.priceFils), bedrooms: p.bedrooms ?? null, areaSqft: p.areaSqft ?? null, distanceKm: p.distanceMeters === undefined ? null : Math.round(p.distanceMeters / 100) / 10 }));
-  const knownPrices = new Set([...shortlist.map((s) => s.priceAed), ...prior.map((p) => p.priceAed)]);
+  const knownPrices = new Set(t.requirements.intent !== "BUY" ? [] : [...shortlist.map((s) => s.priceAed), ...prior.map((p) => p.priceAed)]);
 
-  let web: WebAnswer | undefined;
+  const web = t.web;
   let mortgage: ReturnType<typeof mortgageEstimate> | undefined;
 
   const tools: AgentTool[] = [
@@ -84,17 +83,15 @@ export async function runAgentReply(t: AgentTurn): Promise<AgentReply> {
         return { priceAed: a.priceAed, annualRentAed: a.annualRentAed, grossYieldPct: y.grossYieldPct, yearsOfRentToEqualPrice: y.paybackYears, note: "before service charges, empty months, fees and interest" };
       },
     },
-    {
-      name: "web_research",
-      description: "Search the web for what public sources say about a market or investment question. Use once, only for opinion or outlook questions. The result is unverified.",
-      parameters: { type: "object", properties: { question: { type: "string" } }, required: ["question"], additionalProperties: false },
-      run: async (a) => {
-        if (web) throw new Error("already searched this turn");
-        web = await t.web.answer(String(a.question).slice(0, 500), t.requirements.location, t.persona);
-        return { summary: web.summary, sourceCount: web.sources.length, note: "unverified; do not repeat links, they are added automatically" };
-      },
-    },
   ];
+  if (web) {
+    tools.push({
+      name: "web_research",
+      description: "Read the cited, unverified market summary retrieved for this question.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+      run: async () => ({ summary: web.summary, sourceCount: web.sources.length, note: "unverified" }),
+    });
+  }
 
   const r = t.requirements;
   const context = {
@@ -109,7 +106,14 @@ export async function runAgentReply(t: AgentTurn): Promise<AgentReply> {
       payment: r.paymentMethod ?? null,
     },
     listingsFound: shortlist.length,
+    shortlist,
+    reasonsForFirstPick: t.facts.highlights,
+    source: t.facts.communityOnly ? "PROV" : "demo",
+    radiusKm: t.facts.communityOnly || r.radiusMeters === undefined ? null : r.radiusMeters / 1000,
+    radiusAssumed: !t.facts.communityOnly && r.radiusAssumed,
+    unverifiedWebSummary: web?.summary,
     sourcesUnavailable: t.facts.unavailableSources,
+    suggestedNextStep: t.facts.nextStep,
     questionsWorthAsking: t.facts.questions,
     figuresBuyerGave: {
       annualRatePct: t.hints.annualRatePct ?? null,
@@ -117,16 +121,30 @@ export async function runAgentReply(t: AgentTurn): Promise<AgentReply> {
       downPaymentPct: t.hints.downPaymentPct ?? null,
       annualRentAed: t.hints.annualRentFils === undefined ? null : aed(t.hints.annualRentFils),
     },
-    writeAmountsLike: "AED 1,250,000 (full figure with commas; never 1.25M)",
+    amountFormat: "Full AED figures with commas, never shortened.",
   };
 
   try {
-    const out = await t.agent.reply({ persona: t.persona, context, userText: t.question, tools, maxSteps: t.maxSteps });
+    const out = await t.agent.reply({ persona: t.persona, voice: t.voice, context, userText: t.question, tools, maxSteps: t.maxSteps });
     const checked = groundAgentText(out.text, out.observed, t.question);
+    if (t.facts.communityOnly && /request viewing|fictional|demo data|\b\d+(?:\.\d+)?\s*km\b/i.test(out.text))
+      return {ok:false, reason:"unsupported inventory claim"};
     if (!checked.ok) return { ok: false, reason: checked.reason };
+
+    if (t.facts.outcome === "SHORTLIST" && shortlist[0]) {
+      const lead = shortlist[0];
+      const prices = out.text.replace(/,/g, "").match(/\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+      if (!prices.includes(lead.priceAed) && !out.text.toLowerCase().includes(lead.title.toLowerCase())) {
+        return { ok: false, reason: "missing top recommendation" };
+      }
+    }
 
     // Everything below is written by code, not by the model.
     const lines = [out.text];
+    if (t.facts.outcome === "SHORTLIST") {
+      if (!t.facts.communityOnly && r.radiusAssumed && r.radiusMeters) lines.push(`I assumed a ${r.radiusMeters / 1000} km radius. You can change it in preferences.`);
+      if (!t.facts.communityOnly && !/request viewing/i.test(out.text)) lines.push(t.facts.nextStep ?? "Select Request viewing on a property card to ask a broker for times.");
+    }
     if (web) {
       lines.push("That's a summary of public web pages, not my opinion or financial advice, and I haven't verified it. Sources:");
       lines.push(...web.sources.map((s) => `- ${s.title} (${host(s.url)}): ${s.url}`));
@@ -135,7 +153,7 @@ export async function runAgentReply(t: AgentTurn): Promise<AgentReply> {
     if (t.facts.unavailableSources.length > 0) {
       lines.push(`Note: ${t.facts.unavailableSources.join(" and ")} ${t.facts.unavailableSources.length > 1 ? "were" : "was"} unavailable, so this answer is based on partial data.`);
     }
-    if (shortlist.length > 0 && (t.facts.outcome === "SHORTLIST" || out.toolsUsed.includes("get_shortlist"))) lines.push("Demo data: these listings are fictional.");
+    if (shortlist.length > 0 && !t.facts.communityOnly) lines.push("Demo data: these listings are fictional.");
     return { ok: true, text: lines.join("\n"), toolsUsed: out.toolsUsed };
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message.slice(0, 120) : "agent failed" };

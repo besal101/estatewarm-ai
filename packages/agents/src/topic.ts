@@ -1,4 +1,4 @@
-import type { WebAnswer } from "@estateswarm/tools";
+import { spokenNumbers, type WebAnswer } from "@estateswarm/tools";
 import { grossYield, mortgageEstimate } from "./finance.js";
 import type { RankedListing } from "./ranking.js";
 
@@ -11,7 +11,7 @@ export type Topic = "SEARCH" | "MORTGAGE" | "MARKET_OPINION" | "LISTING_QUESTION
 const ASKS = /\?|(?:^|[.!]\s*)(?:what|how|can|could|do|does|is|are|which|explain|tell me)\b/i;
 
 export function classifyTopic(text: string): Topic {
-  const t = text.slice(0, 2000);
+  const t = spokenNumbers(text);
   if (/\bmarket\b.*\b(good|bad|safe|risky|crash|bubble|going up|go up|worth)\b|\b(good|right|best) time to (buy|invest)\b|\bgood (for )?investment\b|\bwill prices\b|\b(good|great|high|decent|guaranteed|expected) (returns?|roi|yield)\b|\b(returns?|roi|yield|rental income|appreciat\w*|capital gains?) (on|from|of)\b|\bget (a )?(good )?returns?\b|\bworth investing\b|\bprofit(able)?\b/i.test(t)) return "MARKET_OPINION";
   if (/\b(mortgage|home loan|loan|financing|interest rate|down ?payment|monthly payment|installments?)\b/i.test(t) && ASKS.test(t)) return "MORTGAGE";
   // "Do you think the 1,050,000 studio is a good fit?": a question about what was already shown, not a new search.
@@ -31,14 +31,14 @@ export interface FinanceHints {
 
 // "5% over 25 years, 30% down" -> { annualRatePct: 5, termYears: 25, downPaymentPct: 30 }. Only what the buyer said.
 export function parseFinanceHints(text: string): FinanceHints {
-  const t = text.slice(0, 2000);
+  const t = spokenNumbers(text);
   const hints: FinanceHints = {};
   const down = t.match(/(\d+(?:\.\d+)?)\s*%\s*(?:down|deposit)|down ?payment\s*(?:of|is)?\s*(\d+(?:\.\d+)?)\s*%/i);
   if (down) hints.downPaymentPct = Number(down[1] ?? down[2]);
   const rest = down ? t.replace(down[0], " ") : t;
-  const rate = rest.match(/(\d+(?:\.\d+)?)\s*%/);
+  const rate = rest.replace(/\b(?:yield|roi|return)\s*(?:of|is|at)?\s*\d+(?:\.\d+)?\s*%|\d+(?:\.\d+)?\s*%\s*(?:yield|roi|return|deposit|fee)/gi, " ").match(/(?<![-\d.])(\d+(?:\.\d+)?)\s*%/);
   if (rate) hints.annualRatePct = Number(rate[1]);
-  const years = t.match(/(\d{1,2})\s*(?:years?|yrs?)\b/i);
+  const years = t.match(/(?<![-\d])(\d{1,2})[\s-]*(?:years?|yrs?)\b/i);
   if (years) hints.termYears = Number(years[1]);
   const rent = parseRent(t);
   if (rent !== undefined) hints.annualRentFils = rent;
@@ -91,7 +91,7 @@ export function topicNotes(topic: Topic, hints: FinanceHints, listings: NoteList
   switch (topic) {
     case "MARKET_OPINION":
       if (web) return webNotes(web, hints, listings);
-      return [...yieldNotes(hints, listings), "I can't call the market or promise a return, and anyone who does is guessing. What decides it is the price you pay, the rent you actually get, service charges, empty months and fees, plus whatever the market does later. A broker can sanity-check those numbers for you. Meanwhile, here's what fits your budget so you can compare:"];
+      return [...yieldNotes(hints, listings), "I can't call the market or promise a return, and anyone who does is guessing. What decides it is the price you pay, the rent you actually get, service charges, empty months and fees, plus whatever the market does later. A broker can sanity-check those numbers for you."];
     case "LISTING_QUESTION":
       return listings.length === 0
         ? ["I haven't shown you anything yet, so I have nothing to compare. Tell me where and your budget and I'll find some options."]
@@ -129,7 +129,7 @@ function webNotes(web: WebAnswer, hints: FinanceHints, listings: NoteListing[]):
   ];
 }
 
-function yieldNotes(hints: FinanceHints, listings: NoteListing[]): string[] {
+export function yieldNotes(hints: FinanceHints, listings: NoteListing[]): string[] {
   if (hints.annualRentFils === undefined) {
     return ["Good question, and the quickest way to test it is gross yield: yearly rent divided by price. I don't have trustworthy rent figures, so I won't guess. Tell me what rent you'd expect, like “rent of AED 90,000 a year”, and I'll work it out for each option."];
   }
@@ -142,7 +142,7 @@ function yieldNotes(hints: FinanceHints, listings: NoteListing[]): string[] {
   ];
 }
 
-function mortgageEstimates(hints: FinanceHints, listings: NoteListing[]): string[] {
+export function mortgageEstimates(hints: FinanceHints, listings: NoteListing[]): string[] {
   const ask = "To estimate monthly payments, tell me the interest rate your lender quoted and the term, for example “5% over 25 years”. You can also use the mortgage estimate on any listing card.";
   if (hints.annualRatePct === undefined || hints.termYears === undefined) return [ask];
   if (listings.length === 0) return ["Once I have shown you some options, I can estimate monthly payments for them."];

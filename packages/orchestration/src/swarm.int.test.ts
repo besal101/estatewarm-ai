@@ -77,10 +77,14 @@ describe("Dubai Hills fixture (acceptance scenario 1)", () => {
     expect(reply).not.toContain("Studio, edge of radius"); // only the top 3 are presented
     expect(reply).toContain("assumed a 5 km radius");
     expect(reply).toContain("fictional");
+    expect(reply).toContain("I'd start with 1BR apartment, park view");
+    expect(reply).toContain("AED 750,000 below your price limit");
+    expect(reply).toContain("2 fictional comparables");
+    expect(reply).toContain("Request viewing");
     expect(reply).toContain("How many bedrooms"); // one or two qualification questions
 
     expect((await tasks(runId)).map((t) => t.agent).sort()).toEqual(
-      ["consultant", "geo", "inventory", "market", "requirements", "supervisor"],
+      ["consultant", "finance", "geo", "inventory", "investment", "market", "rank", "requirements", "sales", "supervisor"],
     );
 
     // Unknown preferences stay unknown (scenario 8).
@@ -123,6 +127,14 @@ describe("requirement versions (scenario 2: stale runs)", () => {
 });
 
 describe("failures (scenarios 3 and 4)", () => {
+  it("still enforces the buyer's radius if the nearby branch fails", async () => {
+    const { runId } = await say(await newConversation(), "I want to buy near Dubai Hills within 1 km.");
+    const inventory = { ...deps.inventory, searchNearby: async () => { throw new Error("offline"); } };
+    expect(await executeRun({ ...deps, inventory }, { tenantId: TENANT_A, runId })).toBe("COMPLETED");
+    expect((await recommended(runId)).map((r) => r.title)).toEqual(["1BR apartment, park view"]);
+    expect((await replies(runId))[0]).toContain("nearby search was unavailable");
+  });
+
   it("a market timeout still returns internal results, with a disclosure", async () => {
     const hangingMarket: MarketProvider = { searchComparables: () => new Promise(() => {}) };
     const { runId } = await say(await newConversation(), DUBAI_HILLS);
@@ -238,7 +250,7 @@ describe("agentic persona reply", () => {
       DUBAI_HILLS,
     );
     const [reply] = await replies(runId);
-    expect(reply).toMatch(/^Priya, Buyer's Agent \(AI assistant\)\nI found a few good matches/);
+    expect(reply).toMatch(/^Buyer's Agent \(AI assistant\)\nI found a few good matches/);
     expect(reply).toContain("Demo data: these listings are fictional.");
     expect(seen.toolErrors.join()).toContain("has not given a rate");
     expect(await consultantSummary(runId)).toMatchObject({ agentic: true, persona: "Priya", toolsUsed: ["get_shortlist"] });
@@ -263,10 +275,16 @@ describe("agentic persona reply", () => {
       "Do you think the Dubai market is good for investment now?",
     );
     const [reply] = await replies(runId);
-    expect(reply).toMatch(/^(Nadia, Market Analyst|Rajan, Investment Advisor) \(AI assistant\)\nOpinions are split/);
+    expect(reply).toMatch(/^(Market Analyst|Investment Advisor) \(AI assistant\)\nOpinions are split/);
     expect(reply).toContain("Sources:");
     expect(reply).toContain("https://example.com/dubai-market");
     expect(await recommended(runId)).toHaveLength(0);
+  });
+
+  it("falls back to the evidence when a sales reply omits the top property", async () => {
+    const runId = await run(agentWith(async () => "You should look at a villa instead."), DUBAI_HILLS);
+    expect((await replies(runId))[0]).toContain("1BR apartment, park view");
+    expect(await consultantSummary(runId)).toMatchObject({ agentFellBack: "missing top recommendation" });
   });
 
   it("falls back when the agent crashes", async () => {
@@ -278,7 +296,7 @@ describe("agentic persona reply", () => {
 });
 
 describe("a question about a listing already shown", () => {
-  it("is answered from what was shown, without changing the budget or searching again", async () => {
+  it("refreshes all three sources without changing the budget or repeating the cards", async () => {
     const conversationId = await newConversation();
     const first = await say(conversationId, DUBAI_HILLS);
     await executeRun(deps, { tenantId: TENANT_A, runId: first.runId });
@@ -287,8 +305,120 @@ describe("a question about a listing already shown", () => {
     expect(await executeRun(deps, { tenantId: TENANT_A, runId: second.runId })).toBe("COMPLETED");
     expect(await runRow(second.runId)).toMatchObject({ outcome: "ANSWERED", requirements_version: (await runRow(first.runId)).requirements_version });
     const [reply] = await replies(second.runId);
+    expect((await tasks(second.runId)).map((t) => t.agent)).toEqual(expect.arrayContaining(["inventory", "geo", "market", "rank"]));
+    expect(await recommended(second.runId)).toHaveLength(0);
     expect(reply).toContain("how the options I showed you stack up");
     expect(reply).toContain("1BR apartment, park view: AED 1,250,000, 1 bedroom");
     expect(reply).not.toContain("AED 1,000,000–AED 1,050,000"); // the budget was not rewritten from "1050000"
+  });
+});
+
+describe("full research on customer messages", () => {
+  it("runs three analysts concurrently, shares the location and joins once before replying", async () => {
+    const { runId } = await say(await newConversation(), DUBAI_HILLS);
+    const started = new Set<string>();
+    let geocodes = 0;
+    let release!: () => void;
+    const allStarted = new Promise<void>((resolve) => { release = resolve; });
+    const result = await executeRun({
+      ...deps,
+      inventory: {
+        ...deps.inventory,
+        findCommunity: async (...args) => {
+          geocodes++;
+          return deps.inventory.findCommunity(...args);
+        },
+      },
+      specialist: async ({ source }) => {
+        started.add(source);
+        if (started.size === 3) release();
+        await allStarted; // a serial graph times out and falls back, which fails the assertions
+        return ({ inventory: "space", geo: "radius", market: "sample" } as const)[source];
+      },
+    }, { tenantId: TENANT_A, runId });
+    expect(result).toBe("COMPLETED");
+    expect(geocodes).toBe(1);
+    const trace = await pool.query("SELECT agent, summary FROM agent_tasks WHERE run_id = $1 ORDER BY created_at", [runId]);
+    expect(trace.rows.map((r) => r.agent)).toEqual(["requirements", "supervisor", expect.any(String), expect.any(String), expect.any(String), "rank", expect.any(String), expect.any(String), expect.any(String), "consultant"]);
+    expect(trace.rows.slice(2, 5).map((r) => r.agent).sort()).toEqual(["geo", "inventory", "market"]);
+    for (const task of trace.rows.slice(2, 5)) expect(task.summary.insight.mode).toBe("model");
+    expect(await replies(runId)).toHaveLength(1);
+    expect((await replies(runId))[0]).toContain("780 sq ft");
+    expect((await recommended(runId))[0].title).toBe("1BR apartment, park view");
+  });
+
+  it("keeps evidence and ranking when an analyst fails", async () => {
+    const { runId } = await say(await newConversation(), DUBAI_HILLS);
+    const specialist = async () => { throw new Error("provider unavailable"); };
+    await executeRun({ ...deps, specialist }, { tenantId: TENANT_A, runId });
+    expect((await recommended(runId))[0].evidence.components.marketValue).toBeDefined();
+    expect((await replies(runId))[0]).toContain("AED 750,000 below your price limit");
+    const fallback = await pool.query("SELECT agent FROM agent_tasks WHERE run_id = $1 AND summary->'insight'->>'mode' = 'fallback'", [runId]);
+    expect(fallback.rows).toHaveLength(3);
+  });
+
+  it("refreshes mortgage, market and arbitrary follow-ups with one web lookup only for opinion", async () => {
+    const conversationId = await newConversation();
+    let webCalls = 0;
+    const web = { answer: async () => {
+      webCalls++;
+      return mockWebResearchProvider.answer("test", undefined);
+    } };
+    for (const text of [DUBAI_HILLS, "What would the monthly payment be at 5% over 25 years?", "Will prices rise?", "Tell me more"]) {
+      const { runId } = await say(conversationId, text);
+      expect(await executeRun({ ...deps, web }, { tenantId: TENANT_A, runId })).toBe("COMPLETED");
+      const agents = (await tasks(runId)).map((t) => t.agent);
+      expect(agents).toEqual(expect.arrayContaining(["inventory", "geo", "market"]));
+      expect(agents.slice(-4, -1).sort()).toEqual(["finance", "investment", "sales"]);
+      expect(agents.slice(-5)).toEqual(["rank", expect.any(String), expect.any(String), expect.any(String), "consultant"]);
+      expect(await replies(runId)).toHaveLength(1);
+      if (text === "Will prices rise?") {
+        expect((await runRow(runId)).outcome).toBe("ANSWERED");
+        expect((await replies(runId))[0]).toContain("https://example.com/dubai-market");
+      }
+    }
+    expect(webCalls).toBe(1);
+  });
+
+  it("combines a new property search and an opinion question even if the web is down", async () => {
+    const { runId } = await say(await newConversation(), DUBAI_HILLS + " Is it a good time to buy?");
+    const web = { answer: async () => { throw new Error("offline"); } };
+    await executeRun({ ...deps, web }, { tenantId: TENANT_A, runId });
+    expect((await runRow(runId)).outcome).toBe("SHORTLIST");
+    expect(await recommended(runId)).toHaveLength(4);
+    expect((await replies(runId))[0]).toContain("web research was unavailable");
+    expect((await replies(runId))[0]).toContain("Request viewing");
+  });
+});
+
+describe("early voice ranking", () => {
+  it("publishes a checked candidate while analysts work, and silences an interrupted turn with unchanged criteria", async () => {
+    const conversationId = await newConversation();
+    const voice = () => startTurn(turnDeps,{tenantId:TENANT_A,conversationId,idempotencyKey:crypto.randomUUID(),
+      text:"I want to buy an apartment near Dubai Hills for under two million dirhams.",source:"voice"});
+    const {runId} = await voice();
+    const {getVoiceReply} = await import("@estateswarm/db");
+    const read = () => withTenant(pool,TENANT_A,db => getVoiceReply(db,TENANT_A,conversationId,runId));
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => { release = resolve; });
+    const running = executeRun({...deps,specialist:async () => { await wait; return "budget"; }},{tenantId:TENANT_A,runId});
+    try {
+      let result = await read();
+      for(let i=0;i<60 && !result?.lead;i++) {
+        await new Promise((r) => setTimeout(r,20));
+        result = await read();
+      }
+      expect(result?.lead).toBeTruthy();
+      expect(result?.content).toBeNull();
+      expect(await withTenant(pool,TENANT_B,db => getVoiceReply(db,TENANT_B,conversationId,runId))).toBeUndefined();
+      const next = await voice();
+      expect(await read()).toBeUndefined();
+      release();
+      expect(await running).toBe("SUPERSEDED");
+      expect(await executeRun(deps,{tenantId:TENANT_A,runId:next.runId})).toBe("COMPLETED");
+    } finally {
+      release();
+      await running;
+    }
   });
 });

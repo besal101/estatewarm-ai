@@ -15,3 +15,4 @@ export * from "./opportunities.js";
 export * from "./runs.js";
 export * from "./sales.js";
 export * from "./closing.js";
+export * from "./prov.js";

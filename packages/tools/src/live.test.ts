@@ -106,3 +106,24 @@ describe("quota", () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("research specialists", () => {
+  const input = {
+    source: "inventory", question: "More space. Contact me at buyer@example.org", intent: "BUY",
+    observations: [{ priceAed: 1250000, bedrooms: 1, areaSqft: 780 }],
+  } as const;
+
+  it("uses the chat quota, redacts buyer contact information and restricts the focus to this source", async () => {
+    const fetchFn = vi.fn<Fetch>(async () => completion({ focus: "space" }));
+    const { specialist } = createProviders({ ...CONFIG, CHAT_AGENT: "openai", CHAT_AGENT_DAILY_LIMIT: 2 }, fetchFn);
+    const request = { ...input, observations: [...input.observations] };
+    expect(await specialist!(request)).toBe("space");
+    const body = String(fetchFn.mock.calls[0]![1]!.body);
+    expect(body).not.toContain("buyer@example.org");
+    expect(body).toContain("780");
+    await expect(specialist!({ ...request, source: "geo" })).rejects.toThrow("Invalid specialist");
+    await expect(specialist!(request)).rejects.toThrow("quota");
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(providers(fetchFn).specialist).toBeUndefined();
+  });
+});

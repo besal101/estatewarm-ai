@@ -8,5 +8,6 @@ const app = await NestFactory.create(AppModule);
 // Browsers block calls to another origin unless the API allows it (CORS). Only the web app is allowed.
 app.enableCors({ origin: config.WEB_ORIGIN });
 app.enableShutdownHooks(); // lets AppModule close DB/Redis connections on Ctrl+C
-await app.listen(config.API_PORT);
+if (config.PROV_LOCAL === "true") await app.listen(config.API_PORT,"127.0.0.1");
+else await app.listen(config.API_PORT);
 console.log(`API listening on http://localhost:${config.API_PORT}`);

@@ -1,3 +1,4 @@
+import { Building2, ChevronRight, MapPin } from "lucide-react";
 import { aed, type Recommendation, type Viewing } from "../lib/api";
 import { MortgageEstimate } from "./mortgage-estimate";
 
@@ -53,19 +54,29 @@ export function ListingCard({
   onConfirm: (viewingId: string, slot: string) => void;
 }) {
   const l = rec.listing;
+  const prov = l.sourceRef?.startsWith("prov:");
   const beds = l.bedrooms === null ? null : l.bedrooms === 0 ? "Studio" : `${l.bedrooms} bed`;
 
   // Group evidence by source so 2 comparables show as one line with a count.
   const bySource = new Map<string, number>();
   for (const e of rec.evidence) bySource.set(e.source, (bySource.get(e.source) ?? 0) + 1);
 
+  const image = l.propertyType === "TOWNHOUSE" ? 4 : l.bedrooms === 0 ? 3 : l.communityName === "Downtown Dubai" ? 5 : (rec.rank - 1) % 3;
   return (
-    <article className="panel card" data-testid="listing-card">
-      <h3>
-        {rec.rank}. {l.title}
-      </h3>
-      <p className="price">{aed(l.priceFils)}</p>
-      <p>{[beds, l.areaSqft && `${l.areaSqft.toLocaleString("en-US")} sqft`, l.communityName].filter(Boolean).join(" · ")}</p>
+    <details className="listing" data-testid="listing-card">
+      <summary>
+        {prov ? <span className="homeArt provArt"><Building2 size={28}/><b>PROV</b></span> : <span className="homeArt" role="img" aria-label="Illustration of a fictional property">
+          <span style={{backgroundPosition: `${image % 2 * 100}% ${Math.floor(image / 2) * 50}%`}}/>
+        </span>}
+        <span className="homeInfo">
+          <strong>{l.title}</strong>
+          <small><MapPin size={12}/>{l.communityName}{beds && " · " + beds} {l.areaSqft ? "· " + l.areaSqft.toLocaleString("en-US") + " sq ft" : ""}</small>
+          <b>{aed(l.priceFils)}{l.purpose === "RENT" && " / year"}</b>
+        </span>
+        <ChevronRight size={17}/>
+      </summary>
+      <div className="listingBody">
+
       {l.distanceMeters !== undefined && (
         <p className="muted">{(l.distanceMeters / 1000).toFixed(1)} km straight-line (not driving distance)</p>
       )}
@@ -77,16 +88,17 @@ export function ListingCard({
         <ul className="muted">
           {[...bySource].map(([source, count]) => (
             <li key={source}>
-              {SOURCE_LABELS[source] ?? source}
+              {prov && source === "internal-inventory" ? "Approved in PROV" : SOURCE_LABELS[source] ?? source}
               {count > 1 ? ` ×${count}` : ""}
             </li>
           ))}
-          {l.verifiedAt && <li>Verified {new Date(l.verifiedAt).toLocaleDateString()}</li>}
+          {l.verifiedAt && <li>{prov ? "Synced" : "Verified"} {new Date(l.verifiedAt).toLocaleDateString()}</li>}
         </ul>
       </details>
-      <MortgageEstimate priceFils={l.priceFils} />
-      <ViewingActions viewing={viewing} onRequest={onRequest} onConfirm={(slot) => onConfirm(viewing!.id, slot)} />
-      <span className="badge">Fictional demo listing</span>
-    </article>
+      {l.purpose === "SALE" && <MortgageEstimate priceFils={l.priceFils} />}
+      {!prov && <ViewingActions viewing={viewing} onRequest={onRequest} onConfirm={(slot) => onConfirm(viewing!.id, slot)} />}
+      <span className="badge">{prov ? "PROV · " + l.sourceRef?.slice(5) + " · Confirm availability" : "Fictional demo listing · Illustrative image"}</span>
+      </div>
+    </details>
   );
 }

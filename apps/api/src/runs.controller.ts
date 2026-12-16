@@ -1,3 +1,4 @@
+import { workflowStep } from "@estateswarm/contracts";
 import { Controller, Get, Headers, Inject, NotFoundException, Param, Req, Res, UseGuards } from "@nestjs/common";
 import { getRun, listAgentTasks, listRecommendedListings, listRunEvents, withTenant, type Pool } from "@estateswarm/db";
 import type { Request, Response } from "express";
@@ -18,11 +19,16 @@ export class RunsController {
   @Get(":id")
   async get(@CurrentAuth() auth: AuthContext, @Param("id") id: string) {
     const run = await this.loadRun(auth, id);
-    return withTenant(this.db, auth.tenantId, async (db) => ({
-      ...run,
-      recommendations: await listRecommendedListings(db, auth.tenantId, id),
-      tasks: isStaff(auth) ? await listAgentTasks(db, auth.tenantId, [id]) : undefined,
-    }));
+    return withTenant(this.db, auth.tenantId, async (db) => {
+      const tasks = await listAgentTasks(db, auth.tenantId, [id]);
+      const steps = tasks.filter((t) => t.agent === "requirements" || t.attempt === run.attempts)
+        .map(workflowStep).filter((step) => step !== undefined);
+      return {
+        ...run, steps,
+        recommendations: await listRecommendedListings(db, auth.tenantId, id),
+        tasks: isStaff(auth) ? tasks : undefined,
+      };
+    });
   }
 
   // Server-Sent Events: a long HTTP response where the server writes one event at a time:

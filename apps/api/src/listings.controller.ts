@@ -11,7 +11,7 @@ import {
 } from "@nestjs/common";
 import type { Config } from "@estateswarm/config";
 import { ListingSearchQuerySchema } from "@estateswarm/contracts";
-import { getListing, searchListings, withTenant, type Pool } from "@estateswarm/db";
+import { PROV_TENANT, searchListingsInCommunity, getListing, searchListings, withTenant, type Pool } from "@estateswarm/db";
 import type { MapsProvider } from "@estateswarm/tools";
 import { z } from "zod";
 import { AuthGuard, CurrentAuth, type AuthContext } from "./auth/auth.guard.js";
@@ -34,6 +34,14 @@ export class ListingsController {
     if (!parsed.success) throw new BadRequestException(z.flattenError(parsed.error).fieldErrors);
     const query = parsed.data;
 
+    if (auth.tenantId === PROV_TENANT) {
+      if (query.radiusMeters) throw new UnprocessableEntityException("PROV supports named areas only");
+      const listings = await withTenant(this.db, auth.tenantId, (db) => searchListingsInCommunity(db, auth.tenantId, {
+        communityName: query.location, radiusMeters: 0, purpose: query.purpose, minPriceFils: query.minBudgetFils,
+        maxPriceFils: query.maxBudgetFils, bedrooms: query.bedrooms, limit: query.limit,
+      }));
+      return { location: {name: query.location}, communityOnly: true, listings };
+    }
     const location = await this.maps.resolve(query.location);
     if (!location) throw new UnprocessableEntityException(`Unknown location "${query.location}"`);
 

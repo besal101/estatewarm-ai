@@ -6,7 +6,8 @@ import type { TaskResult } from "./task.js";
 
 export const SHORTLIST_SIZE = 3;
 
-const SOURCE_NAMES: Record<ResearchTask, string> = {
+const SOURCE_NAMES: Record<ResearchTask | "web", string> = {
+  web: "web research",
   inventory: "community inventory search",
   geo: "nearby search",
   market: "market comparables",
@@ -30,7 +31,7 @@ export function decideFacts(
   const listingSources = results.filter((t) => t.agent === "inventory" || t.agent === "geo");
 
   let outcome: ResponseFacts["outcome"];
-  if (extra.answeredOnly) outcome = "ANSWERED"; // a mortgage or market question: no search was needed
+  if (extra.answeredOnly) outcome = "ANSWERED"; // refreshed evidence, no replacement cards
   else if (plan.length === 0) outcome = requirements.intent === "SELL" ? "NOT_SUPPORTED" : "NEED_DETAILS";
   else if (listingSources.length === 0 || listingSources.every((t) => t.status === "FAILED")) outcome = "SEARCH_FAILED";
   else if (ranked.length === 0) outcome = "NO_MATCHES";
@@ -47,7 +48,7 @@ export function decideFacts(
       distanceMeters: l.distanceMeters,
       areaSqft: l.areaSqft,
     })),
-    unavailableSources: failed.map((t) => SOURCE_NAMES[t.agent as ResearchTask] ?? t.agent),
+    unavailableSources: failed.map((t) => SOURCE_NAMES[t.agent as keyof typeof SOURCE_NAMES] ?? t.agent),
     ...(extra.intro?.length ? { intro: extra.intro } : {}),
     ...(extra.objection ? { objection: extra.objection } : {}),
     ...(extra.persona ? { persona: extra.persona } : {}),
@@ -61,7 +62,8 @@ export function decideFacts(
 // Any listing it cites must be in the shortlist; otherwise we use the safe template instead.
 // Free text is safe because providers write facts from code (see openAiLlmProvider.respond).
 export async function consultantAgent(llm: LlmProvider, facts: ResponseFacts): Promise<ConsultantReply & { grounded: boolean }> {
-  const reply = await llm.respond(facts);
+  const reply = await llm.respond(facts).catch(() => undefined);
+  if (!reply) return { ...templateResponse(facts), grounded: false };
   const allowed = new Set(facts.shortlist.map((l) => l.id));
   const grounded = reply.text.trim().length > 0 && reply.citedListingIds.every((id) => allowed.has(id));
   return grounded ? { ...reply, grounded } : { ...templateResponse(facts), grounded };

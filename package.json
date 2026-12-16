@@ -13,6 +13,7 @@
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "test:smoke": "vitest run --project smoke",
+    "prov:sync": "node --env-file-if-exists=.env packages/db/dist/cli.js prov",
     "db:migrate": "pnpm --filter @estateswarm/db migrate",
     "db:seed": "pnpm --filter @estateswarm/db seed",
     "test:e2e": "pnpm --filter @estateswarm/web test:e2e"

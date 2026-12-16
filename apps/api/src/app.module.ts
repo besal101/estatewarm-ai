@@ -12,6 +12,7 @@ import { HealthController } from "./health.controller.js";
 import { ListingsController } from "./listings.controller.js";
 import { OpportunitiesController } from "./opportunities.controller.js";
 import { RunsController } from "./runs.controller.js";
+import { VoiceController } from "./voice.controller.js";
 import { SalesController } from "./sales.controller.js";
 import { CONFIG, DB, LLM, MAPS, QUEUE, REDIS, TRANSFER } from "./tokens.js";
 
@@ -25,6 +26,7 @@ import { CONFIG, DB, LLM, MAPS, QUEUE, REDIS, TRANSFER } from "./tokens.js";
     OpportunitiesController,
     DevController,
     SalesController,
+    VoiceController,
     ClosingController,
   ],
   providers: [

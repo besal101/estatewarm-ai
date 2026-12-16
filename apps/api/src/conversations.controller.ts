@@ -23,7 +23,7 @@ import { assertConversationAccess, isStaff } from "./access.js";
 import { AuthGuard, CurrentAuth, type AuthContext } from "./auth/auth.guard.js";
 import { CONFIG, DB, LLM, QUEUE } from "./tokens.js";
 
-const MessageBody = z.object({ text: z.string().trim().min(1).max(2000) });
+const MessageBody = z.object({ source: z.enum(["voice", "demo"]).optional(), text: z.string().trim().min(1).max(2000) });
 const PreferencesBody = z.object({ patch: RequirementsPatchSchema.strict() });
 const IdempotencyKey = z.string().min(1).max(200);
 
@@ -73,8 +73,8 @@ export class ConversationsController {
   @Post(":id/messages")
   @HttpCode(202)
   async send(@CurrentAuth() auth: AuthContext, @Param("id") id: string, @Headers("idempotency-key") key: unknown, @Body() body: unknown) {
-    const { text } = parse(MessageBody, body);
-    return this.turn(auth, id, parse(IdempotencyKey, key), { text });
+    const input = parse(MessageBody, body);
+    return this.turn(auth, id, parse(IdempotencyKey, key), input);
   }
 
   // Edits from the preferences form, e.g. { "patch": { "maxBudgetFils": 150000000 } }.
@@ -85,7 +85,7 @@ export class ConversationsController {
     return this.turn(auth, id, parse(IdempotencyKey, key), { patch });
   }
 
-  private async turn(auth: AuthContext, conversationId: string, idempotencyKey: string, input: { text?: string; patch?: z.infer<typeof RequirementsPatchSchema> }) {
+  private async turn(auth: AuthContext, conversationId: string, idempotencyKey: string, input: { text?: string | undefined; source?: "voice" | "demo" | undefined; patch?: z.infer<typeof RequirementsPatchSchema> }) {
     await assertConversationAccess(this.db, auth, conversationId);
     // Brokers taking over the chat comes in M5; for now only the customer speaks.
     if (isStaff(auth)) throw new ForbiddenException("Only the customer can send messages");

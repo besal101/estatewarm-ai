@@ -1,6 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { ArrowUpRight } from "lucide-react";
+import { Portrait } from "../components/header";
+import { useEffect, useState } from "react";
 import { api, session, type Session } from "../lib/api";
 
 // Development login: pick one of the fictional seeded users. Real login (OIDC) comes before the pilot.
@@ -14,9 +16,14 @@ const USERS = [
 export default function LoginPage() {
   const [error, setError] = useState("");
 
-  async function login(email: string) {
+  const [workspace,setWorkspace] = useState<Session["prov"]>();
+  useEffect(() => {
+    void api<Session["prov"]>("/v1/dev/workspace").then(setWorkspace).catch(() => {});
+  },[]);
+
+  async function login(email?: string) {
     try {
-      const s = await api<Session>("/v1/dev/login", { method: "POST", body: { email } });
+      const s = await api<Session>(email ? "/v1/dev/login" : "/v1/dev/workspace", {method:"POST",body:email ? {email} : {}});
       session.set(s);
       window.location.href = s.role === "CUSTOMER" ? "/chat" : "/broker";
     } catch {
@@ -25,13 +32,16 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="panel" style={{ maxWidth: 420, margin: "40px auto" }}>
-      <h1>Log in (demo)</h1>
-      <p className="muted">Choose a fictional user.</p>
+    <div className="login panel">
+      <div className="loginArt"><div className="faces">{[2,3,1,4,5].map((index) => <Portrait key={index} index={index}/>)}</div></div>
+      <h1>Meet your property team</h1>
+      {workspace?.count ? <>
+        <p>{workspace.count.toLocaleString("en-US")} PROV listings · Updated {new Date(workspace.asOf).toLocaleString("en-GB",{timeZone:"Asia/Dubai",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})} Dubai time</p>
+        <button onClick={() => void login()}>Search PROV listings<ArrowUpRight size={18}/></button>
+        <h4>Fictional demo accounts</h4>
+      </> : <p>Choose a demo account to explore the workspace. All properties and images are illustrative.</p>}
       {USERS.map((u) => (
-        <p key={u.email}>
-          <button onClick={() => login(u.email)}>{u.label}</button>
-        </p>
+        <button key={u.email} onClick={() => void login(u.email)}>{u.label}<ArrowUpRight size={18}/></button>
       ))}
       {error && <p className="FAILED">{error}</p>}
     </div>

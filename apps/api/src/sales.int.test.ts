@@ -163,7 +163,7 @@ describe("questions typed into the chat", () => {
     expect(mortgage.reply).toContain("pre-approval");
     expect(mortgage.reply).toContain("interest rate your lender quoted"); // asks, never invents a rate
 
-    // Nothing about the requirements changed: answered without a new search and without repeating listings.
+    // Nothing about the requirements changed: refresh the sources without repeating listings.
     const again = await ask(conversationId, "What is the mortgage procedure?");
     expect(again.reply).toContain("pre-approval");
     expect(again.reply).not.toContain("1BR apartment");
@@ -175,7 +175,7 @@ describe("questions typed into the chat", () => {
     expect(numbers.reply).toContain("not financial or legal advice");
 
     const market = await ask(conversationId, "Do you think the Dubai market is good for investment now?");
-    expect(market.reply).toMatch(/^(Nadia, Market Analyst|Rajan, Investment Advisor) \(AI assistant\)\n/);
+    expect(market.reply).toMatch(/^(Market Analyst|Investment Advisor) \(AI assistant\)\n/);
     expect(market.reply).toContain("what I found on the web");
     expect(market.reply).toContain("https://example.com/dubai-market");
     expect(market.reply).toContain("not my opinion or financial advice");

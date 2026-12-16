@@ -1,5 +1,7 @@
 "use client";
 
+import { advice } from "../../../lib/workflow";
+import type { WorkflowStep } from "@estateswarm/contracts";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
@@ -258,7 +260,7 @@ export default function OpportunityPage() {
           <div className="messages">
             {o.messages.map((m) => (
               <div key={m.id} className={`message ${m.role}`}>
-                {m.content}
+                {m.role === "ASSISTANT" ? m.content.replace(/^[^\n]+\(AI assistant\)\n/, "") : m.content}
               </div>
             ))}
           </div>
@@ -276,6 +278,13 @@ export default function OpportunityPage() {
         </section>
       </div>
 
+      {o.runs[0]?.status === "COMPLETED" && o.runs[0].tasks.some((task) => task.agent === "sales") && <section className="panel">
+        <h2>Latest handoff</h2>
+        {o.runs[0].tasks.filter((task) => task.attempt === o.runs[0]?.attempts && ["sales", "finance", "investment"].includes(task.agent) && task.summary.action !== "skip").map((task) => {
+          const [title, detail] = advice(task.summary as WorkflowStep["summary"]);
+          return <p key={task.agent}><strong>{title}</strong> · {detail}</p>;
+        })}
+      </section>}
       <h2 style={{ fontSize: 18 }}>Runs (agent traces)</h2>
       {o.runs.map((run) => (
         <section key={run.id} className="panel" style={{ marginBottom: 12 }} data-testid="run-trace">
@@ -300,7 +309,7 @@ export default function OpportunityPage() {
                   </td>
                   <td>{t.durationMs} ms</td>
                   <td>
-                    <code style={{ fontSize: 12 }}>{JSON.stringify(t.summary)}</code>
+                    <code style={{ fontSize: 12 }}>{JSON.stringify(t.summary, (k,v) => k === "persona" ? undefined : v)}</code>
                   </td>
                 </tr>
               ))}

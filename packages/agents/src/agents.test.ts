@@ -2,6 +2,7 @@ import type { AgentContext, Listing, Requirements, RequirementsDraft } from "@es
 import { mockLlmProvider, type LlmProvider, type ResponseFacts } from "@estateswarm/tools";
 import { describe, expect, it } from "vitest";
 import { consultantAgent, decideFacts } from "./consultant.js";
+import { analyzeSource } from "./insights.js";
 import { rankListings } from "./ranking.js";
 import { updateRequirements } from "./requirements.js";
 import { planTasks } from "./supervisor.js";
@@ -78,14 +79,24 @@ describe("updateRequirements", () => {
 });
 
 describe("planTasks (supervisor)", () => {
-  it("drops tasks the model invents", async () => {
-    const llm: LlmProvider = { ...mockLlmProvider, plan: async () => ["geo", "run_sql", "send_email", "market"] };
-    expect(await planTasks(llm, REQ)).toEqual(["geo", "market"]);
+  it("always includes all three research sources for a buyer or renter", () => {
+    for (const intent of ["BUY", "RENT"] as const) {
+      expect(planTasks({ ...REQ, intent })).toEqual(["inventory", "geo", "market"]);
+    }
   });
 
   it("plans nothing without a location or a buy/rent intent", async () => {
-    expect(await planTasks(mockLlmProvider, { ...EMPTY, intent: "BUY" })).toEqual([]);
-    expect(await planTasks(mockLlmProvider, { ...REQ, intent: "SELL" })).toEqual([]);
+    expect(planTasks({ ...EMPTY, intent: "BUY" })).toEqual([]);
+    expect(planTasks({ ...REQ, intent: "SELL" })).toEqual([]);
+  });
+});
+
+describe("research specialists", () => {
+  it("uses a grounded default when the model stalls or returns a different source's focus", async () => {
+    const stalled = await analyzeSource(() => new Promise(() => {}), "inventory", "help", REQ, [listing("a")], 10);
+    expect(stalled).toEqual({ focus: "budget", mode: "fallback" });
+    const wrong = await analyzeSource(async () => "budget", "geo", "help", REQ, [listing("a")], 50);
+    expect(wrong).toEqual({ focus: "distance", mode: "fallback" });
   });
 });
 

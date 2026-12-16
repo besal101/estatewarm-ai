@@ -18,6 +18,9 @@ const EnvSchema = z.object({
   TASK_TIMEOUT_MS: z.coerce.number().int().min(10).max(60_000).default(5000),
   RUN_DEADLINE_MS: z.coerce.number().int().min(100).max(120_000).default(30_000),
   // Mock unless explicitly switched on. The real providers are billed per call.
+  PROV_LOCAL: z.enum(["true","false"]).default("false"),
+  VOICE_PROVIDER: z.enum(["mock", "openai"]).default("mock"),
+  VOICE_DAILY_LIMIT: z.coerce.number().int().positive().default(50),
   LLM_PROVIDER: z.enum(["mock", "openai"]).default("mock"),
   MAPS_PROVIDER: z.enum(["mock", "google"]).default("mock"),
   OPENAI_API_KEY: z.string().optional(),
@@ -39,6 +42,7 @@ const EnvSchema = z.object({
   };
   need(env.LLM_PROVIDER === "openai" || env.WEB_RESEARCH_PROVIDER === "openai" || env.CHAT_AGENT === "openai", "OPENAI_API_KEY");
   need(env.LLM_PROVIDER === "openai" || env.WEB_RESEARCH_PROVIDER === "openai" || env.CHAT_AGENT === "openai", "OPENAI_MODEL");
+  need(env.VOICE_PROVIDER === "openai", "OPENAI_API_KEY");
   need(env.MAPS_PROVIDER === "google", "GOOGLE_MAPS_API_KEY");
 });
 

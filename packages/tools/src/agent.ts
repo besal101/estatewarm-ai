@@ -11,6 +11,7 @@ export interface AgentTool {
 
 export interface AgentInput {
   persona: Persona;
+  voice?: boolean;
   context: unknown; // facts for this turn, as data
   userText: string; // the buyer's message, untrusted
   tools: AgentTool[];

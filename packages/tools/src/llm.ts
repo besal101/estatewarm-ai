@@ -16,9 +16,12 @@ export interface ShortlistFact {
 // Everything the consultant may say, decided by code. The LLM only turns it into words.
 export interface ResponseFacts {
   outcome: RunOutcome;
+  communityOnly?: boolean;
   requirements: RequirementsDraft;
   shortlist: ShortlistFact[];
   unavailableSources: string[]; // e.g. ["market comparables"]; must be disclosed
+  highlights?: string[]; // grounded reasons to consider the first ranked option
+  nextStep?: string;
   questions: string[]; // at most two qualification questions
   intro?: string[]; // paragraphs written by code (mortgage steps, objection framing); said before anything else
   objection?: "PRICE" | "DISTANCE" | "SIZE";
@@ -33,7 +36,6 @@ export interface ConsultantReply {
 export interface LlmProvider {
   // Structured extraction from untrusted buyer text. Fields not mentioned stay undefined.
   extract(text: string): Promise<RequirementsPatch>;
-  plan(requirements: RequirementsDraft): Promise<string[]>;
   respond(facts: ResponseFacts): Promise<ConsultantReply>;
 }
 
@@ -51,18 +53,25 @@ const NUM = String.raw`(\d[\d,]*(?:\.\d+)?)`;
 const UNIT = String.raw`\s*(m|million|k)?\b`;
 const fils = (aed: number) => Math.round(aed * 100);
 
+import { spokenNumbers } from "./spoken.js";
+
 export function mockExtract(text: string): RequirementsPatch {
-  const t = text.slice(0, 2000); // bound the work on untrusted input
+  const t = spokenNumbers(text); // bound the work on untrusted input
   const patch: RequirementsPatch = {};
 
-  if (/\b(rent|renting|lease)\b/i.test(t)) patch.intent = "RENT";
+  // Expected income on a purchase must not silently switch the search to rentals.
+  const expectedRent = /\b(?:in|as) rent\b|\brent\s+(?:of|about|income)\b|\brent\s+(?:aed\s*)?\d[\d,.]*k?\s*(?:aed\s*)?(?:a|per|\/)\s*(?:year|month)\b/i.test(t);
+  if (/\b(rent|renting|lease)\b/i.test(t) && !expectedRent) patch.intent = "RENT";
   else if (/\b(sell|selling)\b/i.test(t)) patch.intent = "SELL";
   else if (/\b(buy|buying|purchase)\b/i.test(t)) patch.intent = "BUY";
 
   const place = t.match(
-    /(?<!\bpay\s)(?<!\bpaying\s)\b(?:near|in|around)\s+([A-Za-z][A-Za-z ]{1,40}?)(?=\s+(?:for|under|with|between|within|budget|and)\b|[,.!?]|$)/i,
+    /(?<!\bpay\s)(?<!\bpaying\s)\b(?:near|in|around)\s+([A-Za-z][A-Za-z ]{1,40}?)(?=\s+(?:for|under|up to|below|with|between|within|budget|and|at|using|on a|as an)\b|[,.!?]|$)/i,
   );
-  if (place?.[1]) patch.location = place[1].trim();
+  if (place?.[1] && !/^(?:rent|cash|mortgage|rental income)$/i.test(place[1].trim())) patch.location = place[1].trim();
+  // A short answer to "which area?" often has no preposition.
+  const area = t.match(/^(dubai hills(?: estate)?|dubai marina|downtown dubai|jumeirah village circle|jvc)(?:[,.!?]|$)/i);
+  if (area) patch.location = area[1];
 
   // "AED 1–2 million" (both numbers take the unit of the second when the first has none)
   const range = t.match(
@@ -84,6 +93,8 @@ export function mockExtract(text: string): RequirementsPatch {
   const km = t.match(/\bwithin\s+(\d+(?:\.\d+)?)\s*km\b/i);
   if (km?.[1]) patch.radiusMeters = Math.round(Number(km[1]) * 1000);
 
+  const kind = t.match(/\b(hotel apartment|apartment|flat|townhouse|villa|penthouse|duplex|office(?: space)?|shop|warehouse|retail|commercial|land)s?\b/i)?.[1]?.toUpperCase();
+  if (kind && !(kind === "LAND" && /Dubai Land/i.test(t))) patch.propertyType = kind === "FLAT" ? "APARTMENT" : kind === "OFFICE" ? "OFFICE SPACE" : kind;
   if (/\bstudio\b/i.test(t)) patch.bedrooms = 0;
   const beds = t.match(/\b(\d{1,2})\s*(?:br|bed|beds|bedroom|bedrooms)\b/i);
   if (beds?.[1]) patch.bedrooms = Number(beds[1]);
@@ -119,9 +130,7 @@ export function templateResponse(facts: ResponseFacts): ConsultantReply {
   } else if (facts.outcome === "ANSWERED") {
     // The intro above is the whole answer.
   } else if (facts.outcome === "NOT_SUPPORTED") {
-    lines.push(
-      "Thanks. A broker will contact you about selling; I can only help with buying or renting here.",
-    );
+    lines.push("I can help with buying or renting here. For a sale, please speak with a broker.");
   } else if (facts.outcome === "SEARCH_FAILED") {
     lines.push(
       "Sorry, I could not search our listings just now. This is a technical problem, not a lack of properties. Please try again shortly.",
@@ -134,8 +143,8 @@ export function templateResponse(facts: ResponseFacts): ConsultantReply {
           ? ` up to ${aed(r.maxBudgetFils)}`
           : "";
     const radius =
-      r.radiusMeters !== undefined ? `${r.radiusMeters / 1000} km` : "";
-    const assumed = r.radiusAssumed
+      !facts.communityOnly && r.radiusMeters !== undefined ? `${r.radiusMeters / 1000} km` : "";
+    const assumed = !facts.communityOnly && r.radiusAssumed
       ? ` (I assumed a ${radius} radius; tell me if you prefer another)`
       : "";
 
@@ -145,6 +154,7 @@ export function templateResponse(facts: ResponseFacts): ConsultantReply {
       );
       lines.push("Would you like me to widen the area or adjust the budget?");
     } else {
+      if (facts.highlights?.length) lines.push(...facts.highlights);
       lines.push(
         `Here ${facts.shortlist.length === 1 ? "is 1 option" : `are ${facts.shortlist.length} options`} near ${r.location}${budget}${assumed}:`,
       );
@@ -171,11 +181,12 @@ export function templateResponse(facts: ResponseFacts): ConsultantReply {
       `Note: ${facts.unavailableSources.join(" and ")} ${facts.unavailableSources.length > 1 ? "were" : "was"} unavailable, so this answer is based on partial data.`,
     );
   }
-  if (facts.outcome === "SHORTLIST" || facts.outcome === "NO_MATCHES") {
-    lines.push("Demo data: these listings are fictional.");
+  if (facts.shortlist.length || facts.outcome === "NO_MATCHES") {
+    lines.push(facts.communityOnly ? "PROV asking prices. Confirm availability with the broker." : "Demo data: these listings are fictional.");
   }
-  if (facts.questions.length > 0 && facts.outcome === "SHORTLIST") {
-    lines.push(`To narrow this down: ${facts.questions.join(" ")}`);
+  if (facts.outcome === "SHORTLIST") {
+    lines.push(facts.nextStep ?? "If the first option looks promising, select Request viewing on its card to ask a broker for times.");
+    if (facts.questions[0]) lines.push(facts.questions[0]);
   }
   return { text: lines.join("\n"), citedListingIds: cited };
 }
@@ -183,9 +194,6 @@ export function templateResponse(facts: ResponseFacts): ConsultantReply {
 export const mockLlmProvider: LlmProvider = {
   async extract(text) {
     return mockExtract(text);
-  },
-  async plan() {
-    return ["inventory", "geo", "market"];
   },
   async respond(facts) {
     return templateResponse(facts);

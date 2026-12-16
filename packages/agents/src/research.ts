@@ -1,5 +1,6 @@
 import type { Evidence, Listing, Requirements } from "@estateswarm/contracts";
 import {
+  PROV_TENANT,
   findCommunity,
   searchListings,
   searchListingsInCommunity,
@@ -15,7 +16,7 @@ import { AgentError } from "./task.js";
 // Read-only access to the tenant's listings. An interface so tests can swap in a failing one.
 export interface InventorySource {
   searchNearby(tenantId: string, filters: ListingSearchFilters): Promise<Listing[]>;
-  searchCommunity(tenantId: string, filters: Omit<ListingSearchFilters, "lon" | "lat" | "radiusMeters"> & { communityName: string }): Promise<Listing[]>;
+  searchCommunity(tenantId: string, filters: Omit<ListingSearchFilters, "lon" | "lat"> & { communityName: string }): Promise<Listing[]>;
   findCommunity(tenantId: string, name: string): Promise<{ id: string; name: string; lon: number; lat: number } | null>;
 }
 
@@ -52,7 +53,7 @@ function radiusOf(r: Requirements): number {
 
 // A community the brokerage already knows wins over the maps provider: it is their own data,
 // and geocoders resolve vague names like "Dubai Hills" to the wrong place.
-async function resolve(deps: ResearchDeps, tenantId: string, text: string): Promise<ResolvedLocation> {
+export async function resolveLocation(deps: ResearchDeps, tenantId: string, text: string): Promise<ResolvedLocation> {
   const community = await deps.inventory.findCommunity(tenantId, text).catch(() => null);
   if (community) {
     return { name: community.name, lon: community.lon, lat: community.lat, evidence: { source: "internal-communities", sourceId: community.id, observedAt: new Date().toISOString() } };
@@ -64,13 +65,33 @@ async function resolve(deps: ResearchDeps, tenantId: string, text: string): Prom
 
 // Inventory agent: listings in the community the buyer named (no maps needed).
 export async function inventoryAgent(deps: ResearchDeps, tenantId: string, r: Requirements) {
-  const listings = await deps.inventory.searchCommunity(tenantId, { ...filtersFor(r), communityName: r.location });
+  if (tenantId === PROV_TENANT) return namedAreaAgent(deps, tenantId, r, "community");
+  const listings = await deps.inventory.searchCommunity(tenantId, { ...filtersFor(r), communityName: r.location, radiusMeters: radiusOf(r) });
   return { data: listings, evidence: listings.flatMap(listingEvidence) };
 }
 
+// Approved PROV records have named areas but no coordinates. Never invent a
+// centre or silently satisfy a hard distance constraint with a name match.
+export async function namedAreaAgent(deps: ResearchDeps, tenantId: string, r: Requirements, areaScope: "community"|"district"|"all") {
+  const listings = r.radiusMeters && !r.radiusAssumed ? [] : await deps.inventory.searchCommunity(tenantId, {
+    ...filtersFor(r), areaScope, propertyType:r.propertyType, communityName:r.location, radiusMeters:0,
+    limit: 2147483647, // score the entire filtered pool before truncating for presentation
+  });
+  return { data:listings, evidence:listings.flatMap(listingEvidence) };
+}
+
+export async function provAskingPrices(deps: ResearchDeps, tenantId: string, r: Requirements) {
+  const peers = await namedAreaAgent(deps, tenantId, {...r, minBudgetFils:undefined, maxBudgetFils:undefined}, "all");
+  const data: Comparable[] = peers.data.flatMap((l) => !l.areaSqft || l.bedrooms === null || !l.verifiedAt ? [] : [{
+    description: l.propertyType, externalId:l.id, priceFils:l.priceFils, bedrooms:l.bedrooms, areaSqft:l.areaSqft,
+    communityName:l.communityName, evidence:{source:"prov-asking",sourceId:l.id,observedAt:l.verifiedAt},
+  }]);
+  return {data, evidence:data.map((c) => c.evidence)};
+}
+
 // Geospatial agent: resolve the place, then search within the radius with PostGIS.
-export async function geoAgent(deps: ResearchDeps, tenantId: string, r: Requirements) {
-  const location = await resolve(deps, tenantId, r.location);
+export async function geoAgent(deps: ResearchDeps, tenantId: string, r: Requirements, target = resolveLocation(deps, tenantId, r.location)) {
+  const location = await target;
   const listings = await deps.inventory.searchNearby(tenantId, {
     ...filtersFor(r),
     lon: location.lon,
@@ -81,9 +102,10 @@ export async function geoAgent(deps: ResearchDeps, tenantId: string, r: Requirem
 }
 
 // Market research agent: external comparables around the place, for price context only.
-export async function marketAgent(deps: ResearchDeps, tenantId: string, r: Requirements): Promise<{ data: Comparable[]; evidence: Evidence[] }> {
-  const location = await resolve(deps, tenantId, r.location);
+export async function marketAgent(deps: ResearchDeps, tenantId: string, r: Requirements, target = resolveLocation(deps, tenantId, r.location)): Promise<{ data: Comparable[]; evidence: Evidence[] }> {
+  const location = await target;
   const comparables = await deps.market.searchComparables({
+    purpose: r.intent === "RENT" ? "RENT" : "SALE",
     lon: location.lon,
     lat: location.lat,
     radiusMeters: radiusOf(r),

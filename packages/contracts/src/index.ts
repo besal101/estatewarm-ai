@@ -3,6 +3,9 @@ import { z } from "zod";
 // Shared shapes from docs/contracts.md. API, worker and UI all validate with these.
 // Money is integer AED fils (1 AED = 100 fils). Timestamps are UTC ISO 8601 strings.
 
+export const commercialType = (type?:string) =>
+  ["COMMERCIAL","OFFICE SPACE","RETAIL","WAREHOUSE","SHOP","FULL FLOOR","HALF FLOOR"].includes(type?.toUpperCase() ?? "");
+
 const fils = z.number().int().nonnegative();
 
 const RequirementsFields = z.object({
@@ -114,8 +117,8 @@ export const ListingSchema = z.object({
   bedrooms: z.number().int().nullable(),
   propertyType: z.string(),
   areaSqft: z.number().int().nullable(),
-  lon: z.number(),
-  lat: z.number(),
+  lon: z.number().nullable(),
+  lat: z.number().nullable(),
   verifiedAt: z.iso.datetime().nullable(),
   sourceRef: z.string().nullable(),
   distanceMeters: z.number().optional(), // straight-line distance; only set by a search. NOT road distance.
@@ -134,3 +137,42 @@ export interface RunJob {
 // How a turn ended, from the buyer's point of view. NO_MATCHES and SEARCH_FAILED must never be confused.
 export const RUN_OUTCOMES = ["SHORTLIST", "NO_MATCHES", "SEARCH_FAILED", "NEED_DETAILS", "NOT_SUPPORTED", "ANSWERED"] as const;
 export type RunOutcome = (typeof RUN_OUTCOMES)[number];
+
+// Only these machine-readable facts may appear in the buyer's workflow.
+// Do not pass through free text, provider errors, prompts or raw tool output.
+const stepSchema = z.object({
+  agent: z.enum(["requirements", "supervisor", "inventory", "geo", "market", "web", "rank", "sales", "finance", "investment", "consultant"]),
+  status: z.enum(["SUCCESS", "PARTIAL", "FAILED"]),
+  durationMs: z.number().int().nonnegative(),
+  summary: z.object({
+    communityOnly: z.boolean().optional(),
+    changed: z.boolean().optional(),
+    plan: z.array(z.enum(["inventory", "geo", "market", "web"])).optional(),
+    topic: z.enum(["SEARCH", "OBJECTION_PRICE", "OBJECTION_DISTANCE", "OBJECTION_SIZE", "LISTING_QUESTION", "MORTGAGE", "MARKET_OPINION"]).optional(),
+    found: z.number().int().nonnegative().optional(),
+    comparables: z.number().int().nonnegative().optional(),
+    sources: z.number().int().nonnegative().optional(),
+    matched: z.number().int().nonnegative().optional(),
+    insight: z.object({
+      focus: z.enum(["budget", "space", "radius", "distance", "unitPrice", "sample"]),
+      mode: z.enum(["rules", "model", "fallback"]),
+    }).optional(),
+    action: z.enum(["qualify", "refine", "broker", "view", "compare", "budget", "retry", "askLoan", "estimate", "askRent", "yield", "skip"]).optional(),
+    monthlyFils: fils.optional(),
+    upfrontFils: fils.optional(),
+    annualRatePct: z.number().min(0).max(30).optional(),
+    termYears: z.number().int().min(1).max(40).optional(),
+    downPct: z.number().min(0).max(100).optional(),
+    assumedDown: z.boolean().optional(),
+    annualRentFils: fils.optional(),
+    grossYieldPct: z.number().nonnegative().optional(),
+    source: z.enum(["form", "message", "voice", "demo"]).optional(),
+    persona: z.enum(["Priya", "Nadia", "Rajan"]).optional(),
+    agentic: z.boolean().optional(),
+    outcome: z.enum(RUN_OUTCOMES).optional(),
+  }),
+});
+export type WorkflowStep = z.infer<typeof stepSchema>;
+export function workflowStep(task: unknown): WorkflowStep | undefined {
+  return stepSchema.safeParse(task).data;
+}

@@ -9,7 +9,7 @@ describe("personas", () => {
     expect(personaFor("MORTGAGE").name).toBe("Priya");
     expect(personaFor("MARKET_OPINION", "INVESTMENT").name).toBe("Rajan");
     expect(personaFor("MARKET_OPINION", "RESIDENCE").name).toBe("Nadia");
-    expect(personaLabel(PERSONAS["market-analyst"])).toBe("Nadia, Market Analyst (AI assistant)");
+    expect(personaLabel(PERSONAS["market-analyst"])).toBe("Market Analyst (AI assistant)");
   });
 
   it("sends the persona's voice to the model, for the opening line and for web research", async () => {
@@ -24,7 +24,7 @@ describe("personas", () => {
     );
     const p = PERSONAS["buyers-agent"];
     const reply = await llm.respond({ outcome: "NEED_DETAILS", requirements: { currency: "AED", mandatoryPreferences: [] } as never, shortlist: [], unavailableSources: [], questions: [], persona: p });
-    expect(bodies[0]).toContain("Speak as Priya, a Buyer's Agent");
+    expect(bodies[0]).toContain("Speak as a Buyer's Agent");
     expect(reply.text).toContain("Happy to help.");
   });
 });

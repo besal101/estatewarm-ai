@@ -1,4 +1,5 @@
 import {
+  commercialType,
   RequirementsDraftSchema,
   RequirementsPatchSchema,
   type RequirementsDraft,
@@ -26,6 +27,11 @@ export function mergeRequirements(
   defaultRadiusMeters: number,
 ): { requirements: RequirementsDraft; changed: boolean } {
   const next: RequirementsDraft = { ...current, ...patch };
+
+  // An office request shouldn't inherit the previous apartment's bedrooms.
+  if (patch.propertyType && commercialType(patch.propertyType) && !commercialType(current.propertyType) &&
+      patch.bedrooms === undefined) delete next.bedrooms;
+  if (patch.bedrooms !== undefined && !patch.propertyType && commercialType(current.propertyType)) delete next.propertyType;
 
   if (patch.radiusMeters !== undefined) next.radiusAssumed = false;
   if (next.location && next.radiusMeters === undefined) {

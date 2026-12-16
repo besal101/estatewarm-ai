@@ -14,7 +14,7 @@ export default defineConfig({
       // Integration tests: need PostGIS (and later Redis) running.
       // Real, billed provider calls. Only runs when asked for by name.
       { test: { name: "smoke", include: ["**/src/**/*.smoke.ts"], exclude } },
-      { test: { name: "integration", include: ["**/src/**/*.int.test.ts"], exclude, fileParallelism: false } },
+      { test: { name: "integration", env: { VOICE_PROVIDER: "mock" }, include: ["**/src/**/*.int.test.ts"], exclude, fileParallelism: false } },
     ],
   },
 });

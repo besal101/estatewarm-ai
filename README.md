@@ -1,7 +1,7 @@
 # EstateSwarm AI
 
 Multi-tenant, agentic real-estate sales platform. See `project.md` for the mission and `docs/` for the specification.
-Progress per milestone is in `PROGRESS.md`. **Current state: M0–M3 done; M4 adapters built but not yet run against the real services.** All data is fictional; providers are mocked unless you switch them on.
+Progress per milestone is in `PROGRESS.md`. Seed listings and market comparables are fictional. The example configuration uses mock providers.
 
 ## Layout
 
@@ -14,7 +14,7 @@ packages/
   config/     Reads and validates environment variables (Zod)
   contracts/  Shared Zod schemas: Requirements, Evidence, AgentContext, AgentResult
   db/         PostgreSQL pool, withTenant(), SQL migrations, fictional seed, listing repository
-  tools/      Provider interfaces + mocks: LLM (extract/plan/respond), maps, market comparables
+  tools/      Provider interfaces + mocks: LLM (extract/respond), specialist analysis, maps, market comparables
   agents/     The agents as plain functions: requirements, supervisor, inventory, geo, market, consultant; ranking
   orchestration/  LangGraph graph per turn, startTurn (message in), executeRun (worker)
 ```
@@ -53,6 +53,28 @@ Open http://localhost:3000, log in as **Demo Customer A** and type
 “I want to buy near Dubai Hills for AED 1–2 million.” Then try “2 bedrooms please” or change the budget in
 the preferences panel. Log in as **Demo Broker A** to see the pipeline and each run's agent trace.
 
+### Private PROV inventory
+
+Run the setup steps first with a local PostGIS database and Redis. Use a separate development database for CRM data. Keep all secrets in the server environment. In each app shell use the same `DATABASE_URL` and `REDIS_URL`. Use a local origin matching the running web app exactly.
+
+```sh
+export PROV_LOCAL=true WEB_ORIGIN=http://localhost:3000
+pnpm build
+pnpm db:migrate
+pnpm prov:sync
+```
+
+Follow the local connection link printed in the terminal. Sign into PROV and approve the listings scope. The authorization code uses PKCE and a one-time loopback callback. The CLI holds the access token in memory and calls only `listing_search`. It reads all approved pages in batches of 100. No CRM contacts, staff details, free-text descriptions, credentials or raw API payloads are stored by the importer.
+
+Use the three Run commands, binding the web app to loopback with `pnpm --filter @estateswarm/web dev --hostname 127.0.0.1`. Open the matching localhost address and choose **Search PROV listings**. Access requires development mode, the configured local web origin and a loopback connection. Anyone who can use this local workspace can access its inventory. Keep it on a trusted machine. Shared deployments need identity and role provisioning for each brokerage.
+
+Repeat `pnpm prov:sync` to refresh. Each complete scan updates prices and marks missing references withdrawn in one transaction. A failed authorization, inconsistent page count, duplicate reference, empty scan or older scan leaves the prior inventory intact. Reopen the workspace to see updated totals. Calls search the local snapshot. Confirm availability with the brokerage before offering a property.
+
+- Blank currency codes default to AED by the brokerage’s convention. Other currencies, missing prices, prices on application, missing community or type, and rentals without annual terms are excluded. Sizes are rounded to square feet. Rent is per year.
+- Residential search is the default. Explicit office, shop, retail and warehouse searches use the commercial inventory. Names such as Dubai Hills and JVC resolve to their recorded communities. The cards show PROV reference numbers when expanded. Open **View all matches** to browse beyond the three leading options.
+- The feed contains no coordinates. Searches use city, community and building names. A hard radius prompts clarification. Say “search by community” to clear it. The market task checks asking prices for context. Direct comparisons require at least three other offers in the same community with matching type and bedroom count. The ranking excludes distance, demo data and asking prices as a proxy for independent valuations.
+- Real OpenAI processing is opt-in as described below. Partial speech previews use local lookup. When enabled, the selected listing facts such as building, price, bedrooms and size can be processed by the configured models. The voice service also processes the caller’s audio. No viewing requests are sent to PROV.
+
 ### Calling the API
 
 Every `/v1` endpoint needs a token. Seeded fictional users: `broker-a@example.test`, `customer-a@example.test` (tenant A), `broker-b@example.test` (tenant B).
@@ -82,35 +104,93 @@ Only AVAILABLE listings are returned, nearest first. `distanceMeters` is straigh
 1. `startTurn` (`packages/orchestration/src/turn.ts`): in one transaction, save the message, let the requirements
    agent update the requirements (new version only if something changed), create a QUEUED run.
 2. The worker calls `executeRun` (`run.ts`), which runs the LangGraph graph (`graph.ts`):
-   supervisor → inventory + geo + market in parallel → deterministic ranking → consultant.
+   supervisor → inventory + geo + market in parallel → deterministic ranking → sales + finance + investment in parallel → consultant.
 3. Before saving the shortlist and reply, it re-checks the requirements version. If the buyer changed
-   their requirements meanwhile, the run is SUPERSEDED and saves nothing.
+   their requirements meanwhile, the run is SUPERSEDED and publishes no reply.
+
+Every message goes through the supervisor. Once the buyer has supplied an area and a buy or rent intent, every turn refreshes all three sources. The two location-dependent branches share one lookup. The community query checks the radius independently. A market opinion question adds one parallel web lookup. Ranking waits for the selected branches, removes duplicates, checks hard constraints and scores internal listings. Web content cannot affect scores. Only the consultant speaks to the buyer.
+
+To try it offline, use the seeded customer and send “I want to buy near Dubai Hills for AED 1–2 million.” Then ask “What would the monthly payment be at 5% over 25 years?” and “Will prices rise?” The broker trace should show the three branches followed by one `rank`, the three commercial decisions and one `consultant` on each turn. The last turn also includes `web`. Incomplete searches ask for missing details. Selling still requires a broker.
+
+### See the team work
+
+1. Sign in as **Demo Customer A**, open **New chat** and choose the Dubai Hills example. The workflow uses your saved criteria and live task events.
+2. Select a portrait to see that step’s result, elapsed time and selected focus when available. The **Ranking** step shows scores for the leading properties and explains the weights. **Replay** animates the latest completed run locally without making another request to a provider. Earlier replies have a history button.
+3. Open a property row to see its evidence or request a viewing. **Shortlist** shows the current homes. **Preferences** contains the editable filters and chat follow-up consent.
+
+The portraits represent fictional AI roles. The property illustrations are representative demo imagery. The UI animates an already validated reply, so partial model output is never shown to the buyer. The animation pace is independent of actual task duration. Use **Skip** or the system’s reduced motion preference to see the result immediately after the run completes.
+
+### Voice calls and live previews
+
+After setup, open **New chat → Voice call → Try demo** to see a scripted turn. It saves the example in this conversation without using a microphone. The normal message pipeline runs for the final text. For a fully offline demo, run the API and worker with the mock configuration below.
+
+```sh
+export LLM_PROVIDER=mock CHAT_AGENT=off MAPS_PROVIDER=mock WEB_RESEARCH_PROVIDER=mock VOICE_PROVIDER=mock
+pnpm build
+# Start the three processes listed under Run in separate shells with those variables.
+```
+
+For live calls, keep `OPENAI_API_KEY` server-side in the ignored `.env` and run the following in the API and worker shells after the build. Both services need the same configuration. The example uses a local map and fictional comparables. OpenAI services are billable, including the final message of a scripted demo if the live chat providers are enabled.
+
+```sh
+export VOICE_PROVIDER=openai LLM_PROVIDER=openai CHAT_AGENT=openai OPENAI_MODEL=gpt-4o-mini
+export WEB_RESEARCH_PROVIDER=openai MAPS_PROVIDER=mock TASK_TIMEOUT_MS=10000 RUN_DEADLINE_MS=40000
+# In the API terminal
+pnpm --filter @estateswarm/api start
+# In the worker terminal
+pnpm --filter @estateswarm/worker start
+```
+
+Use the web command under Run. The browser needs HTTPS or localhost, microphone permission, WebRTC and Web Audio. With development login, billable credentials are restricted to loopback connections. Keep development services private. The other providers have independent settings.
+
+Select **Voice call → Start call**. Audio goes directly to OpenAI for [Realtime transcription](https://developers.openai.com/api/docs/guides/realtime-transcription) and incurs provider charges. EstateSwarm stores the final message and decision trace. It does not store audio or partial text. Each turn starts with the saved criteria, then refreshes previews as English speech adds information. A new search needs buy or rent intent and an area. Try “Buy near Dubai Hills under two million”, then “What is the mortgage at five percent for twenty five years?” or “I expect rent of ninety thousand a year.” Provide the rate and term together. Numbers are illustrations. The mortgage defaults to 20% down if omitted and includes an assumed 4% transfer fee for upfront costs. Gross yield uses the supplied rent before costs.
+
+- A pause of about 480 ms or **Finish turn** commits audio. The browser waits for a matching final transcript and submits it once. The mic reopens once the server accepts the saved turn. For straightforward searches, the first ranked listing can be spoken while the specialists and written reply finish. The server checks the current turn, price and status, then compares the opening transcript against the script before playback. There is one quota-limited retry before any audio is delivered. Other turns wait for the verified answer. The spoken summary and written analysis may use different wording. Talk over the AI voice to interrupt, select **Skip reply** or disable voice output. Headphones help reduce echo. The API uses [OpenAI Realtime](https://developers.openai.com/api/docs/guides/realtime-conversations) with `gpt-realtime-2.1-mini` and the Marin voice to speak the consultant's short answer. Availability and latency depend on the provider and network. The written reply remains available if speech fails.
+- **Mute** discards the current draft. **End call**, leaving the page, hiding the tab or losing the connection releases the microphone. Already submitted turns can finish in chat. The UI limits turns to 45 seconds and calls to 15 minutes.
+- Previews use read-only tenant inventory. Seed workspaces use fictional comparables. The private PROV workspace uses recorded asking prices. They can differ from the final run, which uses the configured providers and rechecks availability. Only final cards allow viewing requests. The broker detail page shows the latest recommended next step and calculations.
+- The API throttles previews and session creation in Redis across replicas. `VOICE_DAILY_LIMIT` defaults to 50 session attempts per tenant in a 24-hour window. This limits credential issuance. Set provider-side spend controls separately. A credential expires after 60 seconds for connection setup. Active connections can outlast credentials.
+- Before production, use production authentication, set approved retention and disclosure policies, connect authorized listing and comparable feeds, measure real network latency and tune speech detection with consented calls. This feature is a browser call. Phone network routing is outside its scope.
+
+Run the automated suite against an isolated seeded database and Redis with the mock variables above. These tests simulate transcript events and the microphone.
+
+```sh
+pnpm build
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm test:integration
+CI=1 pnpm test:e2e
+```
 
 ### Chat API (M3)
 
 | Endpoint | Who | What |
 |---|---|---|
+| `GET /v1/conversations/:id/voice` | owning customer | Check whether microphone transcription is enabled |
+| `POST /v1/conversations/:id/voice/session` | owning customer | `{ consent: true }` issues a short-lived OpenAI credential |
+| `POST /v1/conversations/:id/voice/speech` | owning customer | `{ runId }` streams the latest completed voice answer as 24 kHz mono PCM16. Arbitrary scripts are rejected. |
+| `POST /v1/conversations/:id/voice/preview` | owning customer | `{ text }` returns provisional criteria, steps and up to three matches |
 | `POST /v1/dev/login` | anyone (dev only) | `{ email }` → token for a seeded user |
 | `POST /v1/conversations` | customer | start a conversation |
 | `GET /v1/conversations[/:id]` | customer (own) / staff | list, or current requirements + latest run ids |
 | `GET /v1/conversations/:id/messages` | customer (own) / staff | messages |
 | `POST /v1/conversations/:id/messages` | customer | `{ text }` + `Idempotency-Key` header → 202 `{ runId }` |
 | `POST /v1/conversations/:id/preferences` | customer | `{ patch: { maxBudgetFils, bedrooms, ... } }` + `Idempotency-Key` → 202 |
-| `GET /v1/runs/:id` | customer (own) / staff | status + ranked shortlist with evidence (staff also get agent tasks) |
+| `GET /v1/runs/:id` | customer (own) / staff | status, shortlist, evidence and sanitized workflow steps (staff also get raw task traces) |
 | `GET /v1/runs/:id/events` | customer (own) / staff | SSE progress; send `Last-Event-ID` to resume |
 | `GET /v1/opportunities[/:id]` | staff | pipeline; detail with requirement history, messages, run traces |
 
 ### Questions in the chat (M5)
 
-Each message is sorted by simple rules (`packages/agents/src/topic.ts`) and answered by code, not by the model:
+Topic rules in `packages/agents/src/topic.ts` guide the answer. The default offline behaviour is shown below.
 
 | Buyer says | What happens |
 |---|---|
 | "What is the mortgage procedure?" | A general overview of the steps. With a rate and term ("5% over 25 years", optionally "30% down") it computes monthly payments for what they were last shown, with assumptions. Without them it asks; it never invents a rate. |
-| "Is Dubai a good market for investment?" | Says it can't predict the market and offers a broker. |
+| "Is Dubai a good market for investment?" | Shows a labelled, sourced summary when available. No return is promised. |
 | "Too expensive" / "too far" / "too small" | Re-orders the options the buyer already qualifies for (cheapest / closest / largest first). The budget is never widened automatically. |
 
-If the message also changes the requirements, the search runs too. Otherwise the run ends as `ANSWERED` and the listing cards stay. Phrasing the rules miss falls back to a normal search.
+Mortgage, listing and market questions can finish as `ANSWERED` after ranking when the requirements and top three IDs in order are unchanged. The UI keeps the existing cards. Changed results replace the shortlist. Unrecognized phrasing gets the normal search flow.
 
 ### Sales API (M5)
 
@@ -133,11 +213,23 @@ In the web UI: customers get "Request viewing", time picking, a mortgage estimat
 
 ### Personas
 
-Replies are written in the voice of one of three personas, adapted from [hoangtng/real-estate-agents](https://github.com/hoangtng/real-estate-agents) (MIT, `third-party/real-estate-agents/`): Priya (Buyer's Agent, searches, mortgage, objections), Rajan (Investment Advisor, market questions from an investor) and Nadia (Market Analyst, other market questions). Every reply starts with a label such as "Nadia, Market Analyst (AI assistant)". A persona changes only the wording; figures and listings still come from code. The full original 12 agents and 12 skills are in `.claude/agents` and `.claude/skills` for Claude Code; they are US-specific and not used by the app.
+Replies are written in the voice of one of three personas, adapted from [hoangtng/real-estate-agents](https://github.com/hoangtng/real-estate-agents) (MIT, `third-party/real-estate-agents/`): buyer's agent for searches, mortgage and objections, investment advisor for investor questions and market analyst for other market questions. The UI labels each task and result. The answer includes an AI disclosure. The persona changes wording while the graph controls figures and listings. The full original 12 agents and 12 skills are in `.claude/agents` and `.claude/skills` for Claude Code; they are US-specific and not used by the app.
 
 #### Agentic replies (`CHAT_AGENT=openai`)
 
-With `CHAT_AGENT=openai` the persona's full prompt (voice, mission, principles) runs as a tool-using agent: it decides whether to call `get_shortlist`, `mortgage_estimate`, `gross_yield` or `web_research`, then writes the reply (up to 5 model calls; `CHAT_AGENT_DAILY_LIMIT`, default 300 calls a day). The tools are read-only and fixed. A rate, term or rent is accepted only if the buyer typed it. Before a reply is shown, code checks that every figure came from the facts, a tool result or the buyer's own words, and that it has no links, promises or "I booked it" claims; otherwise the plain code-written answer is sent and the run trace says why (`agentFellBack`). Labels, source lists, mortgage assumptions and the demo-data note are added by code. Off by default.
+With `CHAT_AGENT=openai`, the inventory, geo and market branches each run a separate AI analyst when they have data. Each sees the redacted message, limited search criteria and up to 50 numeric observations. The analyst selects a source-specific focus for the explanation. Inventory considers budget or space, geo considers distance or radius, and market considers price per square foot or sample size. The broker trace records the focus and whether the decision came from the model, rules or fallback. A failed analyst leaves the retrieved data available for ranking.
+
+The consultant gets the top three and the reasons for the first pick. Read-only tools support mortgage and yield estimates and reading the opinion summary already retrieved. Code supplies the amounts, disclosures and viewing invitation. The agent cannot book a viewing. A reply that omits both the first listing's title and price, uses unsupported figures or fails other text checks falls back to the template. These checks are heuristic.
+
+The specialists and consultant share `CHAT_AGENT_DAILY_LIMIT` (300 model calls per worker by default). Budget for up to three analyst calls and three consultant calls per search, with two consultant calls on opinion searches. With no search the consultant can use up to five calls. Extraction and web research have separate quotas. The default `CHAT_AGENT=off` uses rules and templates. For tests on a machine with live settings, override providers in the shell before running the checks.
+
+```sh
+export LLM_PROVIDER=mock MAPS_PROVIDER=mock WEB_RESEARCH_PROVIDER=mock CHAT_AGENT=off
+pnpm build
+pnpm test
+pnpm test:integration
+pnpm test:e2e
+```
 
 ### Opinion questions: web research
 
@@ -178,6 +270,7 @@ Set in `.env`, then restart the API and worker. With nothing set, everything sta
 
 ```sh
 LLM_PROVIDER=openai
+CHAT_AGENT=openai       # optional specialists and tool-using consultant
 OPENAI_API_KEY=...
 OPENAI_MODEL=...        # a model that supports strict JSON schema output
 MAPS_PROVIDER=google
@@ -187,7 +280,7 @@ GOOGLE_MAPS_API_KEY=... # Geocoding API enabled
 `pnpm test:smoke` calls the real services with those credentials, including the labeled evaluation set
 (`packages/tools/src/eval-cases.ts`). Without credentials it skips.
 
-- The model extracts requirements and writes a one-line opening. Code writes every price, listing and disclosure.
+- With only `LLM_PROVIDER=openai`, the model extracts requirements and can write a one-line opening. Enable `CHAT_AGENT=openai` for specialist calls and a model-written reply.
 - If OpenAI fails or hits its cap, rules take over and a warning is logged. If Google fails, the reply says which search was unavailable.
 - Emails and phone numbers are removed before a message is sent to the model.
 - Market comparables stay mocked until a data agreement exists. Road travel times are not implemented.

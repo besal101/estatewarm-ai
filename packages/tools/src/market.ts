@@ -3,7 +3,8 @@ import { haversineMeters, type Point } from "./geo.js";
 
 // A recent sale or listing from an EXTERNAL source, used only for price comparison.
 // Never shown to a buyer as something they can buy: that is internal inventory only.
-export interface Comparable extends Point {
+export interface Comparable extends Partial<Point> {
+  communityName?: string;
   externalId: string;
   description: string;
   priceFils: number;
@@ -13,6 +14,7 @@ export interface Comparable extends Point {
 }
 
 export interface ComparableFilters extends Point {
+  purpose?: "RENT" | "SALE";
   radiusMeters: number;
   minPriceFils?: number | undefined;
   maxPriceFils?: number | undefined;
@@ -36,6 +38,7 @@ const COMPARABLES = [
 
 export const mockMarketProvider: MarketProvider = {
   async searchComparables(f) {
+    if (f.purpose === "RENT") return []; // The demo feed contains sale prices only.
     return COMPARABLES.filter(
       (c) =>
         haversineMeters(f, c) <= f.radiusMeters &&

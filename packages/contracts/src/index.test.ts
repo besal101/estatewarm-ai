@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { agentResultSchema, RequirementsSchema } from "./index.js";
+import { agentResultSchema, RequirementsSchema, workflowStep } from "./index.js";
 
 describe("RequirementsSchema", () => {
   it("accepts the Dubai Hills example and leaves unknowns unset", () => {
@@ -58,5 +58,14 @@ describe("agentResultSchema", () => {
     };
     expect(schema.safeParse({ ...base, data: { count: 3 } }).success).toBe(true);
     expect(schema.safeParse({ ...base, data: { count: "3" } }).success).toBe(false);
+  });
+});
+
+describe("buyer workflow steps", () => {
+  it("removes private trace fields and rejects unexpected decisions", () => {
+    const task = { agent: "inventory", durationMs: 4, status: "SUCCESS", errorCode: "private" };
+    expect(workflowStep({ ...task, summary: { found: 3, raw: "private", insight: { mode: "model", focus: "space", prompt: "private" } } }))
+      .toEqual({ agent: "inventory", durationMs: 4, status: "SUCCESS", summary: { found: 3, insight: {mode: "model", focus: "space"} } });
+    expect(workflowStep({ ...task, summary: { plan: ["unexpected"] } })).toBeUndefined();
   });
 });

@@ -1,13 +1,15 @@
-import { classifyTopic, parseFinanceHints, type ResearchDeps } from "@estateswarm/agents";
-import type { AgentContext, RunJob } from "@estateswarm/contracts";
+import { SHORTLIST_SIZE, classifyTopic, parseFinanceHints, type ResearchDeps } from "@estateswarm/agents";
+import { workflowStep, type AgentContext, type RunJob } from "@estateswarm/contracts";
 import {
   appendRunEvent,
   claimRun,
+  newerTurnExists,
   finishRun,
   getMessageText,
   getPreviousCompletedRun,
   getRequirements,
   listRecommendedListings,
+  listAgentTasks,
   insertAgentTask,
   insertAssistantMessage,
   insertRecommendations,
@@ -16,7 +18,7 @@ import {
   type Pool,
   type PoolClient,
 } from "@estateswarm/db";
-import type { ChatAgentProvider, LlmProvider, WebResearchProvider } from "@estateswarm/tools";
+import type { ChatAgentProvider, LlmProvider, SpecialistProvider, WebResearchProvider } from "@estateswarm/tools";
 import { buildRunGraph } from "./graph.js";
 
 export interface RunDeps extends ResearchDeps {
@@ -24,6 +26,7 @@ export interface RunDeps extends ResearchDeps {
   llm: LlmProvider;
   web: WebResearchProvider;
   agent?: ChatAgentProvider | undefined;
+  specialist?: SpecialistProvider;
   config: { TASK_TIMEOUT_MS: number; RUN_DEADLINE_MS: number };
 }
 
@@ -41,7 +44,7 @@ export async function executeRun(deps: RunDeps, { tenantId, runId }: RunJob): Pr
   if (!run) return "SKIPPED"; // already finished, out of attempts, or not this tenant's
 
   try {
-    const { latest, paused, requirements, text, previousRun, previous } = await tx(async (db) => {
+    const { latest, paused, requirements, text, voice, previousRun, previousIds } = await tx(async (db) => {
       const locked = await lockOpportunity(db, tenantId, run.opportunityId);
       const previousRun = await getPreviousCompletedRun(db, tenantId, run.opportunityId, runId);
       const shown = previousRun ? await listRecommendedListings(db, tenantId, previousRun.id) : [];
@@ -49,16 +52,17 @@ export async function executeRun(deps: RunDeps, { tenantId, runId }: RunJob): Pr
         latest: locked.requirementsVersion,
         paused: locked.aiPaused,
         requirements: await getRequirements(db, tenantId, run.opportunityId, run.requirementsVersion),
+        voice: (await listAgentTasks(db, tenantId, [runId])).some((t) => t.agent === "requirements" && t.summary.source === "voice"),
         text: await getMessageText(db, tenantId, run.triggerMessageId),
         previousRun,
-        // Only listings that are still available are worth talking about.
-        previous: shown.filter((r) => r.listing.status === "AVAILABLE").slice(0, 3).map((r) => ({ title: r.listing.title, priceFils: r.listing.priceFils, bedrooms: r.listing.bedrooms, areaSqft: r.listing.areaSqft, distanceMeters: r.listing.distanceMeters })),
+        // Preserve card positions for comparison, but never send old listing data to a model.
+        previousIds: shown.slice(0, SHORTLIST_SIZE).map((r) => r.listing.id),
       };
     });
     const topic = classifyTopic(text);
-    // Search again unless the buyer only asked a mortgage/market question and nothing about their needs changed.
-    // An opinion question is answered from the web alone, never with a listing search.
-    const research = topic !== "MARKET_OPINION" && (topic === "SEARCH" || topic.startsWith("OBJECTION") || !previousRun || run.requirementsVersion > previousRun.requirementsVersion);
+    // Refresh the evidence on every eligible turn. Only the presentation depends on the topic.
+    const followUp = topic === "MORTGAGE" || topic === "MARKET_OPINION" || topic === "LISTING_QUESTION";
+    const answerOnly = followUp && previousRun?.requirementsVersion === run.requirementsVersion;
     // The buyer already changed their requirements again (a newer run will answer),
     // or a broker took over the conversation (the AI stays silent).
     if (latest !== run.requirementsVersion || paused) {
@@ -81,6 +85,7 @@ export async function executeRun(deps: RunDeps, { tenantId, runId }: RunJob): Pr
           await insertAgentTask(db, tenantId, { ...task, runId, attempt: run.attempts });
           await appendRunEvent(db, tenantId, runId, task.status === "FAILED" ? "task.failed" : "task.completed", {
             agent: task.agent,
+            step: workflowStep(task),
             status: task.status,
             errorCode: task.errorCode,
             durationMs: task.durationMs,
@@ -88,17 +93,17 @@ export async function executeRun(deps: RunDeps, { tenantId, runId }: RunJob): Pr
         }),
       taskStarted: (agent) => tx((db) => appendRunEvent(db, tenantId, runId, "task.started", { agent })),
     });
-    const final = await graph.invoke({ ctx, requirements, question: text, topic, hints: parseFinanceHints(text), research, previous }, { recursionLimit: 10 });
+    const final = await graph.invoke({ ctx, requirements, voice, question: text, topic, hints: parseFinanceHints(text), answerOnly, previousIds }, { recursionLimit: 10 });
 
     // Publish, but only if the requirements did not change while we were working.
     // The row lock makes "check version" and "write results" one atomic step.
     return await tx(async (db) => {
       const { requirementsVersion, aiPaused } = await lockOpportunity(db, tenantId, run.opportunityId);
-      if (requirementsVersion !== run.requirementsVersion || aiPaused) {
+      if (requirementsVersion !== run.requirementsVersion || aiPaused || (voice && await newerTurnExists(db,tenantId,runId))) {
         await supersede(db, tenantId, runId);
         return "SUPERSEDED";
       }
-      const ranked = final.ranked ?? [];
+      const ranked = final.reply.outcome === "ANSWERED" ? [] : final.ranked ?? [];
       await insertRecommendations(
         db,
         tenantId,

@@ -30,7 +30,6 @@ export async function runTask<T>(
     return { ...base, status: "SUCCESS", data: output.data, evidence: output.evidence, durationMs: Date.now() - started };
   } catch (error) {
     const errorCode = error instanceof AgentError ? error.code : "INTERNAL_ERROR";
-    if (errorCode === "INTERNAL_ERROR") console.error(`[${agent}] failed:`, error instanceof Error ? error.message : error);
     return { ...base, status: "FAILED", evidence: [], errorCode, durationMs: Date.now() - started };
   } finally {
     clearTimeout(timer);

@@ -11,6 +11,7 @@ export default defineConfig({
     {
       command: "node --env-file-if-exists=../../.env dist/main.js",
       cwd: "../api",
+      env: { VOICE_PROVIDER: "mock" },
       url: "http://localhost:4000/health",
       reuseExistingServer: !process.env.CI,
     },

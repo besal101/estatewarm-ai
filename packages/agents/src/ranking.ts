@@ -40,11 +40,11 @@ export function rankListings(input: RankInput): RankedListing[] {
     if (!seen || (seen.distanceMeters === undefined && l.distanceMeters !== undefined)) byId.set(l.id, l);
   }
 
-  const medianPpsf = median((input.comparables ?? []).filter((c) => c.areaSqft > 0).map((c) => c.priceFils / c.areaSqft));
+  const medianPpsf = r.intent === "BUY" ? medianPricePerSqft(input.comparables ?? []) : undefined;
 
   return [...byId.values()]
     .map((l) =>
-      l.distanceMeters === undefined && location ? { ...l, distanceMeters: Math.round(haversineMeters(location, l)) } : l,
+      l.distanceMeters === undefined && location && l.lat !== null && l.lon !== null ? { ...l, distanceMeters: Math.round(haversineMeters(location, {lat:l.lat, lon:l.lon})) } : l,
     )
     .filter((l) => passesHardFilters(l, r))
     .map((l) => score(l, r, medianPpsf, input))
@@ -105,7 +105,8 @@ function score(l: Listing, r: Requirements, medianPpsf: number | undefined, inpu
   return { listing: l, score: coverage > 0 ? round4(weighted / coverage) : 0, coverage: round4(coverage), components, evidence };
 }
 
-function median(values: number[]): number | undefined {
+export function medianPricePerSqft(comparables: Comparable[]): number | undefined {
+  const values = comparables.filter((c) => c.areaSqft > 0 && c.priceFils > 0).map((c) => c.priceFils / c.areaSqft);
   if (values.length === 0) return undefined;
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);

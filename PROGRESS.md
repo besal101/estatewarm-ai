@@ -1,5 +1,43 @@
 # Progress
 
+## PROV search and faster calls, 2026-12-16
+
+- Loaded a complete, minimized scan into an isolated loopback database. Repeated the import with stable references. Of 32,435 records, 4,306 were approved and 4,248 searchable. Excluded 37 without a community, 13 without annual rental terms, seven without public prices and one without property type. The brokerage confirmed blank currency means AED. This applied to 2,087 indexed records.
+- Added `PROV_LOCAL=true pnpm prov:sync` for an approved-only refresh via the PROV listings MCP. The original inventory came from a real authorized scan. Verified the new refresh command’s authorization and MCP logic with synthetic responses, including invalid state, duplicate pages, updated prices, withdrawals and stale snapshots. Running a new live refresh needs account sign-in. No refresh credentials are retained.
+- Verified all 4,248 references across 177 combinations of area and offering. A read-only local graph search ranked 3,292 Dubai sale listings in 222 ms, five two-bedroom apartments in Dubai Hills under AED 2M in 8 ms, and twelve Business Bay offices under AED 10M in 5 ms. These single-run measurements exclude models, speech, persistence and browser overhead. Verified a demo account cannot access PROV inventory.
+- The final live OpenAI browser call used generated English speech. Provisional results appeared during speech. First playback started 2.72 and 2.29 seconds after input ended. Barge-in stopped playback in 129 ms. The second request narrowed 52 matches to five. Listened to the recording and verified the location, asking price and size against the ranked listing. Checked the five-result dialog at 390 px. A prior attempt generated unrelated narration. The API now checks the output transcript against its script and allows one bounded pre-playback retry.
+- On a separate mock-provider database, `pnpm build`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (141), `pnpm test:integration` (99) and `CI=1 pnpm test:e2e` (10) passed.
+- Next for shared deployment are a secure brokerage login, managed provider authorization for scheduled refresh, consented device testing and an authorized geocoded feed. Availability remains snapshot-based and locations are matched by name. Local development access stays off by default.
+
+## Interruptible OpenAI voice, 2026-12-16
+
+- Ran the API and worker with live OpenAI extraction, specialist decisions, consultant, transcription and speech on an isolated seeded stack. The development inventory, comparisons and local map remain fictional. Research ran concurrently and the role labels in the workflow and conversation now describe tasks. The customer can interrupt during spoken playback. The call uses WebRTC for input, a server-owned Realtime WebSocket for output and the existing idempotent chat route for final turns.
+- Verified a two-turn live browser call with generated English speech. Both turns had three model-based specialist decisions and one model-generated consultant reply. The first search returned four homes. Speaking over the first answer stopped audio in 132 ms and the two-bedroom correction returned two matches. An earlier live recording exposed ambiguous pronunciation of grouped digits. Added explicit place values, tested six speech examples and checked the final recording by ear.
+- Final recording timings were roughly 8.7 and 8.2 seconds from the end of speech to the first audible reply. Provisional matches appeared before each turn ended. These are individual observations, not service targets. Next, measure latency across a larger sample and evaluate hardware echo cancellation. No physical microphone or customer data was used in the live OpenAI test.
+- Verified `pnpm build`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (122), `pnpm test:integration` (98), and `CI=1 pnpm test:e2e` (10) with mock providers and temporary PostGIS and Redis. No changes to the database schema. The separate PROV inventory scan was read-only and no company data or OAuth credentials were put into the demo, tests or repository.
+
+## Live property calls and commercial agents, 2026-12-16
+
+- Added an opt-in OpenAI transcription session, browser speech detection, item-matched final transcripts, optional on-device speech, mute, hang-up and a mic-free demo. Voice previews read tenant inventory and run local graph decisions before a single saved turn. Redis limits session issuance and preview frequency. The committed run follows normal broker takeover and supersession rules.
+- Added parallel sales, finance and investment decisions after ranking. The buyer can inspect the assumptions, and staff can see the latest handoff in the opportunity view. New calculated outputs use code and the buyer’s inputs. No migration or new package was needed.
+- Tested with isolated PostGIS on 15433 and Redis on 16380. The final run passed `pnpm build`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (116), `pnpm test:integration` (98) and `CI=1 pnpm test:e2e` (10). Tests cover scope, no draft writes, invalid credentials, microphone denial, synthetic audio, speech pauses, corrected and duplicate completion events, follow-ups and cleanup. A stale build missed the new preview card in an earlier check. Rebuilding and rerunning all checks passed.
+- Verified the local preview offers Start call. A recorded scripted demo made zero credential requests. Its ten local preview requests took 16–135 ms. The final reply became visible about 0.95 seconds after submission during recording. This is a single offline sample with mock downstream providers.
+- Live transcription is enabled in the local ignored environment by request. No microphone, live provider or billed session was used in verification. Next, measure a consented live call in quiet and noisy rooms, test provider quotas and perform concurrent tenant load checks before a pilot.
+
+## Animated customer workspace, 2026-12-16
+
+- Added an interactive diagram with fictional team portraits, parallel handoffs, source counts, selection focus, ranking scores, local replay, earlier workflow inspection and a typewriter reveal of the validated response. The buyer sees allowlisted summaries. Full traces remain restricted to staff.
+- Verified the desktop layout and a 390 px mobile viewport. The first browser run matched two controls for Preferences. Updated the test to target the navigation button exactly.
+- Final mock run on temporary PostGIS and Redis passed `pnpm build`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (108), `pnpm test:integration` (97) and `CI=1 pnpm test:e2e` (7). No live provider calls.
+- Older runs can only display the facts recorded when they ran. The response animation plays after validation. Next, check the workspace with longer replies during an approved live evaluation.
+
+## Customer chat swarm, 2026-12-16
+
+- Every eligible turn runs inventory, geo and market concurrently. Opinion research joins when relevant. The broker trace and customer progress include ranking. The consultant explains the leading option and suggests a broker-reviewed viewing.
+- With `CHAT_AGENT=openai`, separate model calls can choose an explanation focus for each nonempty source. Ranking and calculations remain deterministic. A timed-out analyst falls back to rules. No new dependencies or migrations.
+- Verified with mock providers on temporary local PostGIS (15433) and Redis (16380). `pnpm build`, `pnpm lint` and `pnpm typecheck` passed. `pnpm test` passed 107 tests, `pnpm test:integration` passed 97 and `CI=1 pnpm test:e2e` passed 6. Tests include a concurrency barrier, one shared location lookup, one rank and reply, failed web and analyst calls, and radius enforcement during a nearby-search failure.
+- No billed smoke tests were run. Next, measure specialist latency and response quality on the evaluation set before pilot use. Market comparables still require an authorized data source.
+
 | Milestone | State |
 |---|---|
 | M0 Foundation, M1 Inventory, M2 Swarm, M3 Experience | Done (per README; tests re-run 2026-12-15) |

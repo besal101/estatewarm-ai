@@ -1,4 +1,5 @@
-import type { Listing } from "@estateswarm/contracts";
+import { PROV_TENANT } from "./prov.js";
+import { commercialType, type Listing } from "@estateswarm/contracts";
 import type { PoolClient } from "pg";
 
 // Tenant-scoped, read-only listing queries. Call these with a client from withTenant().
@@ -13,6 +14,8 @@ export interface ListingSearchFilters {
   maxPriceFils?: number | undefined;
   bedrooms?: number | undefined;
   limit: number;
+  propertyType?: string | undefined;
+  areaScope?: "community" | "district" | "all";
 }
 
 const COLUMNS = `
@@ -44,25 +47,52 @@ export async function searchListings(db: PoolClient, tenantId: string, f: Listin
   return rows.map(toListing);
 }
 
-// Attribute search inside a named community (no radius). Used by the inventory agent,
-// alongside the radius search, so a working inventory survives a failing maps provider.
+// The community has its own centre. Enforce the radius here as well so an outage
+// in the nearby branch cannot widen the buyer’s search.
 export async function searchListingsInCommunity(
   db: PoolClient,
   tenantId: string,
-  f: Omit<ListingSearchFilters, "lon" | "lat" | "radiusMeters"> & { communityName: string },
+  f: Omit<ListingSearchFilters, "lon" | "lat"> & { communityName: string },
 ): Promise<Listing[]> {
+  if (tenantId === PROV_TENANT) {
+    const aliases: Record<string, string> = {
+      "dubai hills":"Dubai Hills Estate", jvc:"Jumeirah Village Circle", jvt:"Jumeirah Village Triangle",
+      jlt:"Jumeirah Lake Towers", "jumeirah lakes towers":"Jumeirah Lake Towers", downtown:"Downtown Dubai",
+      marina:"Dubai Marina", "dubai creek harbour":"Dubai Creek Harbour (The Lagoons)",
+      "dubai creek harbor":"Dubai Creek Harbour (The Lagoons)", "dubai south":"Dubai South (Dubai World Central)",
+      "mbr city":"Mohammed Bin Rashid City", dubailand:"Dubai Land", impz:"Dubai Production City (IMPZ)",
+    };
+    const area = f.communityName.trim().replace(/,\s*Dubai$/i, "").toLowerCase();
+    const name = Object.hasOwn(aliases,area) ? aliases[area] : area;
+    const type = f.propertyType?.toUpperCase();
+    const commercial = commercialType(type);
+    const { rows } = await db.query(`SELECT ${COLUMNS} ${FROM}
+      WHERE l.tenant_id=$1 AND l.status='AVAILABLE' AND l.source_ref LIKE 'prov:%'
+        AND l.purpose=$2 AND l.commercial=$3
+        AND (($4 <> 'district' AND lower(c.name)=lower($5)) OR
+             ($4 <> 'community' AND (lower(l.subcommunity)=lower($5) OR lower(l.city)=lower($5))))
+        AND ($6::bigint IS NULL OR l.price_fils >= $6)
+        AND ($7::bigint IS NULL OR l.price_fils <= $7)
+        AND ($8::int IS NULL OR l.bedrooms=$8)
+        AND ($9::text IS NULL OR l.property_type=$9 OR ($9='VILLA' AND l.property_type='RESIDENTIAL VILLA'))
+      ORDER BY l.price_fils, l.source_ref LIMIT $10`,
+      [tenantId,f.purpose,commercial,f.areaScope ?? "all",name,f.minPriceFils ?? null,f.maxPriceFils ?? null,
+       f.bedrooms ?? null,type === "COMMERCIAL" ? null : type ?? null,f.limit]);
+    return rows.map(toListing);
+  }
   const { rows } = await db.query(
     `SELECT ${COLUMNS} ${FROM}
      WHERE l.tenant_id = $1
        AND l.status = 'AVAILABLE'
        AND l.purpose = $2
        AND lower(c.name) = lower($3)
+       AND ST_DWithin(l.location, c.centroid, $8)
        AND ($4::bigint IS NULL OR l.price_fils >= $4)
        AND ($5::bigint IS NULL OR l.price_fils <= $5)
        AND ($6::int IS NULL OR l.bedrooms = $6)
      ORDER BY l.id
      LIMIT $7`,
-    [tenantId, f.purpose, f.communityName, f.minPriceFils ?? null, f.maxPriceFils ?? null, f.bedrooms ?? null, f.limit],
+    [tenantId, f.purpose, f.communityName, f.minPriceFils ?? null, f.maxPriceFils ?? null, f.bedrooms ?? null, f.limit, f.radiusMeters],
   );
   return rows.map(toListing);
 }
@@ -71,7 +101,7 @@ export async function searchListingsInCommunity(
 export async function findCommunity(db: PoolClient, tenantId: string, name: string) {
   const { rows } = await db.query<{ id: string; name: string; lon: number; lat: number }>(
     `SELECT id, name, ST_X(centroid::geometry) AS lon, ST_Y(centroid::geometry) AS lat
-     FROM communities WHERE tenant_id = $1 AND lower(name) = lower($2) LIMIT 1`,
+     FROM communities WHERE tenant_id = $1 AND lower(name) = lower($2) AND NOT ST_IsEmpty(centroid::geometry) LIMIT 1`,
     [tenantId, name.trim()],
   );
   return rows[0] ?? null;
@@ -116,8 +146,8 @@ function toListing(row: Record<string, unknown>): Listing {
     bedrooms: row.bedrooms as number | null,
     propertyType: row.property_type as string,
     areaSqft: row.area_sqft as number | null,
-    lon: row.lon as number,
-    lat: row.lat as number,
+    lon: row.lon as number | null,
+    lat: row.lat as number | null,
     verifiedAt: row.verified_at ? (row.verified_at as Date).toISOString() : null,
     sourceRef: row.source_ref as string | null,
     ...(row.distance_meters !== undefined && { distanceMeters: Math.round(row.distance_meters as number) }),

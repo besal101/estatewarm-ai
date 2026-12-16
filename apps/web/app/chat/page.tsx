@@ -1,239 +1,263 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { AudioLines, ArrowUp, ArrowUpRight, Building2, LayoutDashboard, MessageSquareText, Phone, Plus, SlidersHorizontal, Sparkles } from "lucide-react";
+import type { WorkflowStep } from "@estateswarm/contracts";
 import { ListingCard } from "../../components/listing-card";
 import { PreferencesForm } from "../../components/preferences-form";
+import { PreviewLead, VoicePanel, type Preview } from "../../components/voice-panel";
+import { Workflow } from "../../components/workflow";
+import { Modal, Portrait, Topbar } from "../../components/header";
+import { Reply } from "../../components/reply";
+import { describe, focusLabels, order, taskFor, type Stage } from "../../lib/workflow";
 import {
-  api,
-  followRun,
-  session,
-  type ConversationState,
-  type ConversationSummary,
-  type Message,
-  type Recommendation,
-  type RequirementsPatch,
-  type RunDetail,
-  type RunEvent,
-  type Viewing,
+  api, followRun, session, type ConversationState, type ConversationSummary, type Message,
+  type Recommendation, type RunDetail, type Viewing,
 } from "../../lib/api";
 
-const AGENT_LABELS: Record<string, string> = {
-  inventory: "community listings",
-  geo: "nearby listings",
-  market: "market comparables",
-  consultant: "reply",
-};
-
-// One short line per progress event. Concise action summaries only, no model reasoning.
-function describe(e: RunEvent): string | null {
-  const agent = AGENT_LABELS[String(e.payload.agent)] ?? String(e.payload.agent);
-  switch (e.type) {
-    case "task.started":
-      return e.payload.agent === "consultant" ? "Writing a reply…" : `Checking ${agent}…`;
-    case "task.completed":
-      return e.payload.agent === "supervisor" ? null : `✓ ${agent}`;
-    case "task.failed":
-      return `✗ ${agent} unavailable (${String(e.payload.errorCode)})`;
-    case "shortlist.ready":
-      return `Ranked ${String(e.payload.count)} listings`;
-    default:
-      return null;
-  }
-}
+const stepsOf = (run: RunDetail | null): Stage => Object.fromEntries((run?.steps ?? []).map((s) => [s.agent, s]));
+const fetchRun = (id: string) => api<RunDetail>(`/v1/runs/${id}`);
+const reduced = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const examples = ["I want to buy near Dubai Hills for AED 1–2 million.", "Show me a 2BR to buy in Downtown Dubai under AED 5M.", "I want to rent in Dubai Hills under AED 100k."];
 
 export default function ChatPage() {
-  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [state, setState] = useState<ConversationState>();
   const [messages, setMessages] = useState<Message[]>([]);
-  const [state, setState] = useState<ConversationState | null>(null);
+  const [run, setRun] = useState<RunDetail | null>(null);
   const [shortlist, setShortlist] = useState<Recommendation[]>([]);
-  const [progress, setProgress] = useState<string[]>([]);
   const [viewings, setViewings] = useState<Viewing[]>([]);
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [ready, setReady] = useState(false); // the first conversation is loaded; before that, "New conversation" would race with it
   const [text, setText] = useState("");
-  const started = useRef(false);
-  const stop = useRef(new AbortController());
+  const [error, setError] = useState("");
+  const [modal, setModal] = useState<"preferences" | "shortlist" | "history">();
+  const [older, setOlder] = useState<RunDetail | null>(null);
+  const [shown,setShown] = useState(12);
+  const [active, setActive] = useState<string[]>([]);
+  const [live, setLive] = useState<Stage>({});
+  const [phase, setPhase] = useState(7);
+  const [calling, setCalling] = useState(false);
+  const [preview, setPreview] = useState<Preview>();
+  const replies = useRef<Message[]>([]);
+  useEffect(() => {
+    if (state?.brokerActive) { setCalling(false); setPreview(undefined); }
+  }, [state?.brokerActive]);
+  const [replaying, setReplaying] = useState(false);
+  const [pending, setPending] = useState("");
+  const thread = useRef<HTMLDivElement>(null);
+  const controller = useRef<AbortController | null>(null);
+  const epoch = useRef(0);
+  const id = state?.id;
+  const playing = phase < 7;
+  const disabled = busy || playing || !id || calling;
+  const steps = busy ? live : stepsOf(run);
+  const finish = useCallback(() => { setPhase(7); setReplaying(false); }, []);
+  const close = () => setModal(undefined);
 
-  // Reload everything from the API. The server is the source of truth, so a reload or
-  // reconnect simply replaces what we show: no message can appear twice.
-  const refresh = useCallback(async (id: string) => {
+  const refresh = useCallback(async (conversation: string, token: number) => {
     const [msgs, st, vs] = await Promise.all([
-      api<Message[]>(`/v1/conversations/${id}/messages`),
-      api<ConversationState>(`/v1/conversations/${id}`),
-      api<Viewing[]>(`/v1/conversations/${id}/viewings`),
+      api<Message[]>(`/v1/conversations/${conversation}/messages`),
+      api<ConversationState>(`/v1/conversations/${conversation}`),
+      api<Viewing[]>(`/v1/conversations/${conversation}/viewings`),
     ]);
-    setMessages(msgs);
-    setViewings(vs);
-    setState(st);
-    setShortlist(st.latestCompletedRunId ? (await api<RunDetail>(`/v1/runs/${st.latestCompletedRunId}`)).recommendations.slice(0, 3) : []);
-    return st;
+    const latest = st.latestRun ? await fetchRun(st.latestRun.id) : null;
+    const cards = st.latestCompletedRunId && st.latestCompletedRunId !== latest?.id ? await fetchRun(st.latestCompletedRunId) : latest;
+    if (token !== epoch.current) return;
+    replies.current = msgs;
+    setMessages(msgs); setState(st); setViewings(vs); setRun(latest);
+    setShortlist(cards?.recommendations.filter((rec) => rec.listing.status === "AVAILABLE") ?? []);
+    return latest;
   }, []);
 
-  const watch = useCallback(
-    async (id: string, runId: string) => {
-      setBusy(true);
-      setProgress([]);
-      await followRun(
-        runId,
-        (e) => {
-          const line = describe(e);
-          if (line) setProgress((p) => [...p, line]);
-        },
-        stop.current.signal,
-      );
-      await refresh(id);
-      setBusy(false);
-      setProgress([]);
-    },
-    [refresh],
-  );
+  const watch = useCallback(async (conversation: string, runId: string, token: number) => {
+    const signal = controller.current!.signal;
+    const initial = await fetchRun(runId);
+    if (signal.aborted || epoch.current !== token) return;
+    setLive(stepsOf(initial));
+    await followRun(runId, (event) => {
+      if (epoch.current !== token) return;
+      const {agent, step} = event.payload as {agent?: string; step?: WorkflowStep};
+      if (agent && event.type === "task.started") setActive((list) => [...list, agent]);
+      if (step) setLive((prev) => ({ ...prev, [step.agent]: step }));
+    }, signal);
+    if (signal.aborted || epoch.current !== token) return;
+    const result = await refresh(conversation, token);
+    if (epoch.current !== token) return;
+    if (result?.status !== "COMPLETED" || reduced()) finish();
+    if (result?.status === "FAILED") setError("This search failed. Please try again.");
+    return result;
+  }, [finish, refresh]);
 
-  const open = useCallback(
-    async (id: string) => {
-      setConversationId(id);
-      const st = await refresh(id);
-      // Reloaded the page while a run was still going? Keep following it.
-      if (st.latestRun && (st.latestRun.status === "QUEUED" || st.latestRun.status === "RUNNING")) await watch(id, st.latestRun.id);
-    },
-    [refresh, watch],
-  );
-
-  async function newConversation() {
-    const { conversationId: id } = await api<{ conversationId: string }>("/v1/conversations", { method: "POST" });
-    await open(id);
-  }
+  const open = useCallback(async (conversation?: string) => {
+    const token = ++epoch.current;
+    setBusy(true); setError(""); setActive([]); setLive({}); setText("");
+    try {
+      const chat = conversation ?? (await api<{conversationId: string}>("/v1/conversations", {method: "POST"})).conversationId;
+      const latest = await refresh(chat, token);
+      if (latest && ["QUEUED", "RUNNING"].includes(latest.status)) {
+        setPhase(0);
+        await watch(chat, latest.id, token);
+      }
+    } catch { setError("Could not open this conversation. Please refresh the page."); finish(); }
+    finally { if (token === epoch.current) setBusy(false); }
+  }, [refresh, watch, finish]);
 
   useEffect(() => {
-    if (started.current) return; // React runs effects twice in development; do this once
-    started.current = true;
-    if (session.get()?.role !== "CUSTOMER") {
-      window.location.href = "/";
-      return;
-    }
-    const controller = stop.current;
-    void api<{ granted: boolean }>("/v1/consents").then((c) => setConsent(c.granted));
-    (async () => {
-      const list = await api<ConversationSummary[]>("/v1/conversations");
-      if (list[0]) await open(list[0].id);
-      else await newConversation();
-      setReady(true);
-    })();
-    return () => controller.abort();
-  }, []);
+    if (session.get()?.role !== "CUSTOMER") { window.location.href = "/"; return; }
+    const ctrl = new AbortController();
+    controller.current = ctrl;
+    void api<{granted: boolean}>("/v1/consents").then((c) => setConsent(c.granted)).catch(() => {});
+    void api<ConversationSummary[]>("/v1/conversations")
+      .then((list) => { if (!ctrl.signal.aborted) void open(list[0]?.id); })
+      .catch(() => setError("Could not load your conversations."));
+    return () => { ctrl.abort(); epoch.current++; };
+  }, [open]);
 
-  // Picks up broker messages, approvals and follow-ups that arrive while the buyer is just reading.
   useEffect(() => {
-    if (!conversationId || busy) return;
-    const timer = setInterval(() => void refresh(conversationId).catch(() => undefined), 5000);
+    if (!id || busy || playing) return;
+    const timer = setInterval(() => void refresh(id, epoch.current).catch(() => {}), 5000);
     return () => clearInterval(timer);
-  }, [conversationId, busy, refresh]);
+  }, [id, busy, playing, refresh]);
 
-  async function viewingAction(call: () => Promise<unknown>) {
-    if (!conversationId) return;
-    try {
-      await call();
-    } catch {
-      setProgress(["That did not work (for example, the listing may have just been taken). Please try again."]);
-    }
-    await refresh(conversationId);
-  }
-  const requestViewing = (listingId: string) =>
-    viewingAction(() =>
-      api(`/v1/conversations/${conversationId}/viewings`, { method: "POST", body: { listingId }, headers: { "idempotency-key": crypto.randomUUID() } }),
-    );
-  const confirmViewing = (viewingId: string, slot: string) => viewingAction(() => api(`/v1/viewings/${viewingId}/confirm`, { method: "POST", body: { slot } }));
-  async function changeConsent(granted: boolean) {
-    setConsent(granted);
-    await api("/v1/consents", { method: "PUT", body: { channel: "CHAT", granted } }).catch(() => setConsent(!granted));
-  }
+  // Pace batched SSE events visually, never advancing past evidence received from the worker.
+  const group = order[phase] ?? [];
+  const known = group.filter((key) => steps[key]);
+  const expected = phase === 2 ? steps.supervisor?.summary.plan?.length ?? 0 : phase === 4 ? 3 : 1;
+  const advance = !busy || (phase < 5 && known.length >= expected && !(phase === 3 && !steps.rank));
+  useEffect(() => {
+    if (!advance || phase >= 6) return;
+    const delay = reduced() || !known.length ? 0 : replaying ? [850, 950, 1650, 850, 1150, 1000][phase] : phase === 2 ? 650 : 300;
+    const timer = setTimeout(() => setPhase(phase + 1), delay);
+    return () => clearTimeout(timer);
+  }, [advance, phase, known.length, replaying]);
+  const latestReply = messages.find((m) => m.role === "ASSISTANT" && m.runId === run?.id);
+  const showAnswer = phase === 7;
+  useEffect(() => { if (phase === 6 && !latestReply) finish(); }, [phase, latestReply, finish]);
+  useEffect(() => {
+    const pane = thread.current;
+    if (!pane) return;
+    // Keep the latest exchange in view without fighting a buyer scrolling through earlier messages.
+    const last = Array.from(pane.querySelectorAll<HTMLElement>(".buyerMsg")).at(-1);
+    pane.scrollTop = preview || pending || !last ? pane.scrollHeight : last.offsetTop - 16;
+  }, [messages.length, pending, showAnswer, id, preview?.matches[0]?.id]);
 
-  // Messages and preference edits both create a turn. A fresh Idempotency-Key per action
-  // means a network retry of the same request is recognised and not processed twice.
-  async function startTurn(path: "messages" | "preferences", body: unknown) {
-    if (!conversationId) return;
-    setBusy(true);
+  async function start(path: "messages" | "preferences", body: unknown, buyerText = "", source?: "voice" | "demo", accepted?: (id:string) => void) {
+    if (!id || ((busy || playing) && source !== "voice") || (calling && !source)) return;
+    const token = ++epoch.current;
+    close(); setBusy(true); setText(""); setError(""); setPending(buyerText);
+    setLive({}); setActive([]); setPhase(0);
     try {
-      const { runId } = await api<{ runId: string }>(`/v1/conversations/${conversationId}/${path}`, {
-        method: "POST",
-        body,
-        headers: { "idempotency-key": crypto.randomUUID() },
+      const response = await api<{runId: string}>(`/v1/conversations/${id}/${path}`, {
+        method: "POST", body, headers: {"idempotency-key": crypto.randomUUID()},
       });
-      await refresh(conversationId); // shows the buyer's message right away
-      await watch(conversationId, runId);
+      if (token !== epoch.current) return;
+      accepted?.(response.runId);
+      const result = await watch(id, response.runId, token);
+      if (source && token === epoch.current) {
+        finish();
+        const reply = replies.current.find((m) => m.role === "ASSISTANT" && m.runId === response.runId);
+        if (result?.id === response.runId && result.status === "COMPLETED" && reply) return { run: result, reply: reply.content };
+      }
     } catch {
-      setBusy(false);
-      setProgress(["Something went wrong. Please try again."]);
-    }
+      if (token !== epoch.current) return;
+      setError("Could not complete this search. Please check your connection."); setText(buyerText); finish();
+    } finally { if (epoch.current === token) { setPending(""); setBusy(false); } }
   }
-
   function send(event: FormEvent) {
     event.preventDefault();
-    if (!text.trim()) return;
-    const message = text;
-    setText("");
-    void startTurn("messages", { text: message });
+    if (text.trim()) void start("messages", {text: text.trim()}, text.trim());
   }
-
-  return (
-    <div className="layout">
-      <section>
-        <div className="panel">
-          <div style={{ display: "flex", justifyContent: "space-between" }}>
-            <h1 style={{ margin: 0, fontSize: 20 }}>Find a property</h1>
-            <button onClick={() => void newConversation()} disabled={busy || !ready}>
-              New conversation
-            </button>
-          </div>
-          {state?.brokerActive && (
-            <div className="notice" data-testid="broker-notice">
-              A broker has joined this conversation. Automatic replies are paused until they hand it back.
-            </div>
-          )}
-          <div className="messages" aria-live="polite">
-            {messages.length === 0 && <p className="muted">Try: “I want to buy near Dubai Hills for AED 1–2 million.”</p>}
-            {messages.map((m) => (
-              <div key={m.id} className={`message ${m.role}`} data-testid="message">
-                {m.content}
-              </div>
-            ))}
-          </div>
-          <div className="progress" aria-live="polite" data-testid="progress">
-            {progress.map((line, i) => (
-              <div key={i}>{line}</div>
-            ))}
-          </div>
-          <form onSubmit={send} style={{ display: "flex", gap: 8 }}>
-            <input aria-label="Message" style={{ flex: 1 }} value={text} onChange={(e) => setText(e.target.value)} disabled={busy} />
-            <button className="primary" type="submit" disabled={busy || !text.trim()}>
-              Send
-            </button>
-          </form>
+  async function viewingAction(call: () => Promise<unknown>) {
+    if (!id) return;
+    try { await call(); await refresh(id, epoch.current); }
+    catch { setError("Could not update the viewing. Please check availability."); }
+  }
+  async function history(runId: string) {
+    try { setOlder(await fetchRun(runId)); setModal("history"); }
+    catch { setError("Could not load this workflow."); }
+  }
+  const card = (rec:Recommendation) => <ListingCard key={rec.listing.id} rec={rec}
+    viewing={viewings.filter((v) => v.listingId === rec.listing.id).at(-1)}
+    onRequest={() => void viewingAction(() => api(`/v1/conversations/${id}/viewings`, {
+      method: "POST", body: {listingId: rec.listing.id}, headers: {"idempotency-key": crypto.randomUUID()},
+    }))}
+    onConfirm={(viewing, slot) => void viewingAction(() => api(`/v1/viewings/${viewing}/confirm`, { method: "POST", body: {slot} }))}/>;
+  const cards = shortlist.slice(0,3).map(card);
+  const showAll = () => { setShown(12); setModal("shortlist"); };
+  const replay = () => {
+    setActive([]); setReplaying(true); setPhase(0); setError("");
+  };
+  return <>
+    <Topbar>
+      <nav>
+        <button className="currentTab" onClick={() => thread.current?.scrollTo({top: thread.current.scrollHeight, behavior: "smooth"})}><LayoutDashboard/>Workspace</button>
+        <button onClick={showAll}><Building2/>Shortlist{cards.length > 0 && <span>{shortlist.length}</span>}</button>
+        <button disabled={!state} onClick={() => setModal("preferences")}><SlidersHorizontal/>Preferences</button>
+      </nav>
+    </Topbar>
+    <div className="workspace">
+      <Workflow preview={!!preview} steps={preview ? Object.fromEntries(preview.steps.map((s) => [s.agent, s])) : steps} active={active} phase={preview ? 6 : phase}
+        playing={playing && !preview} replaying={replaying} status={busy || preview ? undefined : run?.status}
+        ready={playing || !!run || !!preview} requirements={preview?.requirements ?? (busy ? undefined : state?.requirements)} recommendations={busy || preview ? [] : run?.recommendations.length ? run.recommendations : shortlist} replay={calling ? undefined : replay} skip={finish}/>
+      <section className="chat area">
+        <div className="panelHead"><MessageSquareText size={20}/><h1>Conversation</h1>
+          {!calling && <button className="replay voiceEntry" disabled={disabled || state?.brokerActive} onClick={() => setCalling(true)}><Phone size={15}/>Voice call</button>}
+          <button className="replay newChat" onClick={() => void open()} disabled={disabled} aria-label="New conversation"><Plus size={17}/>New chat</button>
         </div>
-        <div className="cards">
-          {shortlist.map((rec) => (
-            <ListingCard
-              key={rec.listing.id}
-              rec={rec}
-              viewing={viewings.filter((v) => v.listingId === rec.listing.id).at(-1)}
-              onRequest={() => void requestViewing(rec.listing.id)}
-              onConfirm={(id, slot) => void confirmViewing(id, slot)}
-            />
-          ))}
+        {state?.brokerActive && <div className="notice" data-testid="broker-notice">A broker has joined this conversation. Automatic replies are paused until they hand it back.</div>}
+        {calling && id && !state?.brokerActive && <VoicePanel key={id} id={id} preview={preview} update={setPreview}
+          submit={(text, source, accepted) => start("messages", { text, source }, text, source, accepted)} close={() => setCalling(false)}/>}
+        <div className="thread" ref={thread}>
+          {messages.length === 0 && calling && !preview?.matches.length && !pending && !busy && <div className="welcome voiceWelcome"><span className="spark"><AudioLines size={30}/></span><h2>Tell us what matters</h2><p>Try an area, budget and bedroom count. Include a mortgage rate and term or expected rent to compare costs.</p></div>}
+          {messages.length === 0 && !calling && !pending && !busy && <div className="welcome">
+            <span className="spark"><Sparkles/></span><h2>Find a property</h2>
+            <p>Tell your team what you’re looking for, or try one of these Dubai searches.</p>
+            {examples.map((example) => <button key={example} disabled={disabled} onClick={() => void start("messages", {text: example}, example)}>{example}<ArrowUpRight size={17}/></button>)}
+          </div>}
+          {messages.map((message) => {
+            const current = message === latestReply && (!busy || replaying);
+            if (current && phase < 6) return null;
+            return <Reply key={message.id} message={message} animate={current && phase === 6} finish={finish}
+              cards={current && run?.outcome === "SHORTLIST" && cards.length > 0}
+              history={!current && message.runId && message.role === "ASSISTANT" ? () => void history(message.runId!) : undefined}/>;
+          })}
+          {preview && !pending && <PreviewLead preview={preview}/>}
+          {pending && <div className="buyerMsg">{pending}</div>}
+          {playing && phase < 6 && <div className="writing" role="status"><Sparkles size={16}/>{["Reading your brief", "Planning the search", "Checking sources", "Ranking properties", "Checking sales and finance", "Preparing the reply"][phase]}<i/><i/><i/></div>}
+          {playing && phase < 6 && <div className="decisionFeed">
+            {order.slice(0, phase).flat().map((key) => {
+              const step = steps[key];
+              if (!step) return null;
+              const {task, face} = taskFor(key, step);
+              const result = describe(step, busy ? undefined : state?.requirements);
+              return <div key={key}>{face >= 0 ? <Portrait index={face}/> : <span className="spark"><SlidersHorizontal size={16}/></span>}
+                <div><b>{task}</b> · {result[0]}{step.summary.insight && <small>{focusLabels[step.summary.insight.focus]}</small>}</div>
+              </div>;
+            })}
+          </div>}
+          {!playing && !preview && cards.length > 0 && <div className="matches"><div className="matchLabel">Your shortlist <span>{cards.length}</span>{shortlist.length > 3 && <button className="allMatches" onClick={showAll}>View all {shortlist.length} matches<ArrowUpRight size={14}/></button>}</div>{cards}</div>}
         </div>
+        {error && <p className="FAILED" role="alert">{error}</p>}
+        {!calling && <form className="composer" onSubmit={send}>
+          <input aria-label="Message" placeholder="Ask about a property or refine your search…" value={text} onChange={(e) => setText(e.target.value)}/>
+          <button className="send" aria-label="Send" disabled={disabled || !text.trim()}><ArrowUp size={21}/></button>
+        </form>}
+        <small className="disclaimer">{state && session.get()?.prov ? "PROV asking prices · Annual rents · Confirm availability with a broker." : "Demo listings and images are fictional. AI answers may contain errors."}</small>
       </section>
-      {state && (
-        <aside>
-          <PreferencesForm requirements={state.requirements} disabled={busy} onSave={(patch: RequirementsPatch) => void startTurn("preferences", { patch })} />
-          <div className="panel" style={{ marginTop: 12 }}>
-            <label style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 0 }}>
-              <input type="checkbox" style={{ width: "auto", margin: 0 }} checked={consent} onChange={(e) => void changeConsent(e.target.checked)} />
-              Allow follow-ups in this chat
-            </label>
-            <p className="muted">You can turn this off at any time. Nothing is sent by email or phone.</p>
-          </div>
-        </aside>
-      )}
     </div>
-  );
+    {modal === "preferences" && state && <Modal title="Your preferences" close={close}>
+      <PreferencesForm requirements={state.requirements} disabled={disabled} onSave={(patch) => void start("preferences", {patch})}/>
+      <label className="consent"><input type="checkbox" checked={consent} onChange={(e) => {
+        const granted = e.target.checked; setConsent(granted);
+        void api("/v1/consents", {method:"PUT", body:{channel:"CHAT", granted}}).catch(() => setConsent(!granted));
+      }}/>Allow follow-ups in this chat</label>
+    </Modal>}
+    {modal === "shortlist" && <Modal title="Your shortlist" close={close}>
+      {cards.length ? <div className="matches">{shortlist.slice(0,shown).map(card)}
+        {shortlist.length > shown && <button onClick={() => setShown(shown+12)}>Show more · {shortlist.length - shown} remaining</button>}</div> : <p>Matching homes will appear here after your first search.</p>}
+    </Modal>}
+    {modal === "history" && older && <Modal title="Earlier response" close={close}>
+      <Workflow steps={stepsOf(older)} recommendations={older.recommendations} phase={7} ready playing={false} replaying={false} status={older.status} skip={close}/>
+    </Modal>}
+  </>;
 }

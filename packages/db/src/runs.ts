@@ -27,6 +27,14 @@ export async function createRun(
   return rows[0]!.id;
 }
 
+export async function newerTurnExists(db:PoolClient, tenantId:string, runId:string) {
+  const result = await db.query(
+    `SELECT 1 FROM workflow_runs r JOIN workflow_runs n
+       ON n.tenant_id=r.tenant_id AND n.conversation_id=r.conversation_id AND n.created_at>r.created_at
+       WHERE r.tenant_id=$1 AND r.id=$2 LIMIT 1`,[tenantId,runId]);
+  return Boolean(result.rowCount);
+}
+
 // Marks a run RUNNING and returns it, or returns null if it is finished or out of attempts.
 // RUNNING runs can be claimed again: that is how a run resumes after a worker crash.
 export async function claimRun(db: PoolClient, tenantId: string, runId: string): Promise<RunRow | null> {
@@ -113,13 +121,15 @@ export async function insertRecommendations(
   runId: string,
   items: { listingId: string; score: number; coverage: number; evidence: unknown }[],
 ) {
-  for (const [index, item] of items.entries()) {
-    await db.query(
-      `INSERT INTO recommendations (tenant_id, run_id, listing_id, rank, score, coverage, evidence)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (run_id, listing_id) DO NOTHING`,
-      [tenantId, runId, item.listingId, index + 1, item.score, item.coverage, JSON.stringify(item.evidence)],
-    );
-  }
+  if (!items.length) return;
+  await db.query(
+    `INSERT INTO recommendations (tenant_id, run_id, listing_id, rank, score, coverage, evidence)
+     SELECT $1,$2,(item->>'listingId')::uuid,ord::integer,(item->>'score')::numeric,
+       (item->>'coverage')::numeric,item->'evidence'
+     FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY AS input(item,ord)
+     ON CONFLICT (run_id, listing_id) DO NOTHING`,
+    [tenantId,runId,JSON.stringify(items)],
+  );
 }
 
 // System task for worker start-up, across ALL tenants: runs that were never finished
